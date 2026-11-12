@@ -3,6 +3,7 @@
 import {
   AddProviderButton,
   CustomVariables,
+  useExtensionConnect,
 } from '@gitroom/frontend/components/launches/add.provider.component';
 import { FC, useCallback, useEffect, useMemo, useState } from 'react';
 import SafeImage from '@gitroom/react/helpers/safe.image';
@@ -546,11 +547,13 @@ export const LaunchesComponent = () => {
     },
     []
   );
+  const extensionConnect = useExtensionConnect();
   const refreshChannel = useCallback(
     (
         integration: Integration & {
           identifier: string;
           isCustomFields?: boolean;
+          isChromeExtension?: boolean;
           customFields?: any[];
         }
       ) =>
@@ -572,6 +575,13 @@ export const LaunchesComponent = () => {
                 refresh={integration.internalId}
               />
             ),
+          });
+          return;
+        }
+
+        if (integration.isChromeExtension) {
+          await extensionConnect(integration.identifier, {
+            refresh: integration.internalId,
           });
           return;
         }
