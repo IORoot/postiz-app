@@ -1,6 +1,7 @@
 import {
   IsDefined,
   IsEmail,
+  IsIn,
   IsString,
   MaxLength,
   MinLength,
@@ -18,7 +19,15 @@ export class CreateOrgUserDto {
   @ValidateIf((o) => o.provider === 'LOCAL' || !o.providerToken)
   password: string;
 
-  @IsString()
+  @IsIn([
+    'LOCAL',
+    'GITHUB',
+    'GOOGLE',
+    'APPLE',
+    'FARCASTER',
+    'WALLET',
+    'GENERIC',
+  ])
   @IsDefined()
   provider: Provider;
 
