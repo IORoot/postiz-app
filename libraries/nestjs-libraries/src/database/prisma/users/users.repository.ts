@@ -111,8 +111,11 @@ export class UsersRepository {
     });
   }
 
-  getUserByEmail(email: string) {
-    return this._user.model.user.findFirst({
+  async getUserByEmail(email: string) {
+    // Postgres compares an insensitive equals with ILIKE, where "%" and "_"
+    // (valid in an email) match any characters: only the address itself
+    // counts
+    const users = await this._user.model.user.findMany({
       where: {
         email: {
           equals: email,
@@ -129,7 +132,13 @@ export class UsersRepository {
           },
         },
       },
+      take: 50,
     });
+
+    return (
+      users.find((user) => user.email.toLowerCase() === email.toLowerCase()) ||
+      null
+    );
   }
 
   getUserWithActiveSubscriptionByEmail(email: string, excludeUserId: string) {
@@ -158,6 +167,11 @@ export class UsersRepository {
       },
       data: {
         activated: true,
+        // the activation link is a sign-in token too: it stops there
+        sessionsValidAfter: new Date(),
+      },
+      select: {
+        id: true,
       },
     });
   }
@@ -217,6 +231,11 @@ export class UsersRepository {
       },
       data: {
         password: AuthService.hashPassword(password),
+        // a new password signs out every session (and reset link) before it
+        sessionsValidAfter: new Date(),
+      },
+      select: {
+        id: true,
       },
     });
   }

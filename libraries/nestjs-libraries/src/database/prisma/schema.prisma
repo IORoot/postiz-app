@@ -119,6 +119,8 @@ model User {
   sendSuccessEmails     Boolean              @default(true)
   sendFailureEmails     Boolean              @default(true)
   sendStreakEmails      Boolean              @default(true)
+  // sign-in tokens issued before it are refused (password reset, activation)
+  sessionsValidAfter    DateTime?
   oauthAuthorizations   OAuthAuthorization[]
 
   @@unique([email, providerName])
