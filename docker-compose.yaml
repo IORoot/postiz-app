@@ -120,6 +120,17 @@ services:
       # LINK_DRIP_API_ENDPOINT: "https://api.linkdrip.com/v1/"
       # LINK_DRIP_SHORT_LINK_DOMAIN: "dripl.ink"
 
+    # depends_on is ignored on restart/reboot, so wait for Temporal here or the orchestrator
+    # fails its one-time worker connection and never polls (posts silently stop publishing).
+    command:
+      - sh
+      - -c
+      - |
+        until (cd /app && node -e "require('@temporalio/worker').NativeConnection.connect({address:process.env.TEMPORAL_ADDRESS,connectTimeout:'3s'}).then(c=>c.close()).then(()=>process.exit(0),()=>process.exit(1))") 2>/dev/null; do
+          echo 'Waiting for Temporal...'
+          sleep 3
+        done
+        nginx && pnpm run pm2
     volumes:
       - postiz-config:/config/
       - postiz-uploads:/uploads/
@@ -132,6 +143,8 @@ services:
       postiz-postgres:
         condition: service_healthy
       postiz-redis:
+        condition: service_healthy
+      temporal:
         condition: service_healthy
 
   postiz-postgres:
@@ -230,6 +243,12 @@ services:
       - TEMPORAL_NAMESPACE=default
     networks:
       - temporal-network
+    healthcheck:
+      test: ["CMD", "temporal", "operator", "cluster", "health", "--address", "temporal:7233"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
     volumes:
       - ./dynamicconfig:/etc/temporal/config/dynamicconfig
     labels:
