@@ -7,7 +7,11 @@ import {
 } from '@nestjs/common';
 import { PostsRepository } from '@gitroom/nestjs-libraries/database/prisma/posts/posts.repository';
 import { PipelineRepository } from '@gitroom/nestjs-libraries/database/prisma/pipelines/pipeline.repository';
-import { getUpcomingPipelineSlots } from '@gitroom/nestjs-libraries/database/prisma/pipelines/pipeline.schedule';
+import {
+  getQueuedPipelinePostDates,
+  getUpcomingPipelineSlots,
+  pageProjectedPosts,
+} from '@gitroom/nestjs-libraries/database/prisma/pipelines/pipeline.schedule';
 import { CreatePostDto } from '@gitroom/nestjs-libraries/dtos/posts/create.post.dto';
 import { MediaDto } from '@gitroom/nestjs-libraries/dtos/media/media.dto';
 import dayjs from 'dayjs';
@@ -570,8 +574,33 @@ export class PostsService {
   }
 
   async getPostsList(orgId: string, query: GetPostsListDto) {
+    const stateFilter = query.state || 'all';
+    const upcoming = stateFilter === 'scheduled' || stateFilter === 'all';
+    if (!upcoming) {
+      return minifyPostsList(
+        await this._postRepository.getPostsList(orgId, query)
+      );
+    }
+
+    // Pipeline-queued posts are stored with old dates, so every upcoming row is
+    // loaded and ordered by projected date before the requested page is cut.
+    const queuedPostDates = getQueuedPipelinePostDates(
+      await this._pipelineRepository.getActivePipelinesForCalendar(orgId),
+      new Date()
+    );
+    const posts = await this._postRepository.getUpcomingPostsList(
+      orgId,
+      query,
+      [...queuedPostDates.keys()]
+    );
+
     return minifyPostsList(
-      await this._postRepository.getPostsList(orgId, query)
+      pageProjectedPosts(
+        posts,
+        queuedPostDates,
+        query.page || 0,
+        query.limit || 20
+      )
     );
   }
 

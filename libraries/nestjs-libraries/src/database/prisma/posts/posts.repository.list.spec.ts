@@ -1,0 +1,207 @@
+import { PostsRepository } from './posts.repository';
+
+// The DTO module pulls in an ESM-only HTML sanitizer that the list query never uses.
+jest.mock('isomorphic-dompurify', () => ({
+  __esModule: true,
+  default: { sanitize: (value: string) => value, addHook: () => undefined },
+}));
+
+type Row = Record<string, any>;
+
+// Evaluates the Prisma `where` operators used by the list query against in-memory rows.
+const matchesCondition = (value: any, condition: any): boolean => {
+  if (condition instanceof Date) {
+    return value?.getTime?.() === condition.getTime();
+  }
+  if (condition === null || typeof condition !== 'object') {
+    return (value ?? null) === condition;
+  }
+  if ('in' in condition) {
+    return condition.in.includes(value);
+  }
+  if ('gte' in condition) {
+    return value.getTime() >= condition.gte.getTime();
+  }
+  return matchesWhere(value ?? {}, condition);
+};
+
+const matchesWhere = (row: Row, where: Row): boolean =>
+  Object.entries(where).every(([key, condition]) => {
+    if (key === 'AND') {
+      return condition.every((part: Row) => matchesWhere(row, part));
+    }
+    if (key === 'OR') {
+      return condition.some((part: Row) => matchesWhere(row, part));
+    }
+    return matchesCondition(row[key], condition);
+  });
+
+const createFakePostModel = (rows: Row[]) => ({
+  findMany: async ({ where, orderBy, skip, take }: any) => {
+    const direction = orderBy?.publishDate === 'desc' ? -1 : 1;
+    const from = skip ?? 0;
+    return rows
+      .filter((row) => matchesWhere(row, where))
+      .sort(
+        (first, second) =>
+          direction *
+          (first.publishDate.getTime() - second.publishDate.getTime())
+      )
+      .slice(from, from + (take ?? rows.length));
+  },
+  count: async ({ where }: any) =>
+    rows.filter((row) => matchesWhere(row, where)).length,
+});
+
+const NOW = new Date('2026-06-01T12:00:00.000Z');
+const hoursFromNow = (hours: number) =>
+  new Date(NOW.getTime() + hours * 60 * 60 * 1000);
+
+const integration = {
+  id: 'int-1',
+  providerIdentifier: 'x',
+  name: 'Channel',
+  picture: '',
+  deletedAt: null,
+  organizationId: 'org-1',
+  customerId: null,
+};
+
+const post = (overrides: Row): Row => ({
+  id: 'post',
+  content: '',
+  publishDate: hoursFromNow(1),
+  releaseURL: null,
+  releaseId: null,
+  state: 'DRAFT',
+  intervalInDays: null,
+  group: 'group',
+  creationMethod: 'web',
+  deletedAt: null,
+  parentPostId: null,
+  organizationId: 'org-1',
+  integration,
+  tags: [],
+  ...overrides,
+});
+
+// Pipeline-queued posts are stored as DRAFT with their creation time as publishDate.
+const rows: Row[] = [
+  post({ id: 'future-queued', state: 'QUEUE', publishDate: hoursFromNow(48) }),
+  post({
+    id: 'pipeline-queued',
+    state: 'DRAFT',
+    publishDate: hoursFromNow(-1),
+  }),
+  post({ id: 'future-draft', state: 'DRAFT', publishDate: hoursFromNow(72) }),
+  post({
+    id: 'past-published',
+    state: 'PUBLISHED',
+    publishDate: hoursFromNow(-120),
+  }),
+  post({ id: 'past-error', state: 'ERROR', publishDate: hoursFromNow(-24) }),
+  post({
+    id: 'deleted-queued',
+    state: 'QUEUE',
+    publishDate: hoursFromNow(24),
+    deletedAt: new Date('2026-05-30T00:00:00.000Z'),
+  }),
+];
+
+const createRepository = () =>
+  new PostsRepository(
+    { model: { post: createFakePostModel(rows) } } as any,
+    {} as any,
+    {} as any,
+    {} as any,
+    {} as any,
+    {} as any
+  );
+
+const idsFor = async (
+  state: string,
+  queuedPostIds: string[] = ['pipeline-queued']
+) => {
+  const repository = createRepository();
+  const query = { page: 0, limit: 100, state } as any;
+  if (state === 'scheduled' || state === 'all') {
+    const posts = await repository.getUpcomingPostsList(
+      'org-1',
+      query,
+      queuedPostIds
+    );
+    return posts.map((item: Row) => item.id);
+  }
+  const result = await repository.getPostsList('org-1', query);
+  return result.posts.map((item: Row) => item.id);
+};
+
+describe('PostsRepository.getUpcomingPostsList', () => {
+  beforeEach(() => {
+    jest.useFakeTimers().setSystemTime(NOW);
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('returns every upcoming row unpaged, so the service can order by projected date', async () => {
+    const posts = await createRepository().getUpcomingPostsList(
+      'org-1',
+      { page: 1, limit: 1, state: 'all' } as any,
+      ['pipeline-queued']
+    );
+
+    expect(posts.map((item: Row) => item.id)).toEqual([
+      'pipeline-queued',
+      'future-queued',
+      'future-draft',
+    ]);
+  });
+});
+
+describe('PostsRepository.getPostsList', () => {
+  beforeEach(() => {
+    jest.useFakeTimers().setSystemTime(NOW);
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('Scheduled includes upcoming queued posts and pipeline-queued posts', async () => {
+    expect(await idsFor('scheduled')).toEqual([
+      'pipeline-queued',
+      'future-queued',
+    ]);
+  });
+
+  it('All includes upcoming and pipeline-queued posts, but not past ones', async () => {
+    expect(await idsFor('all')).toEqual([
+      'pipeline-queued',
+      'future-queued',
+      'future-draft',
+    ]);
+  });
+
+  it('Scheduled does not include a pipeline-queued post that has no projected slot', async () => {
+    expect(await idsFor('scheduled', [])).toEqual(['future-queued']);
+  });
+
+  it('Draft keeps its current definition: upcoming drafts only', async () => {
+    expect(await idsFor('draft')).toEqual(['future-draft']);
+  });
+
+  it('Published returns only published posts, including past ones', async () => {
+    expect(await idsFor('published')).toEqual(['past-published']);
+  });
+
+  it('Errors returns error posts, including past ones', async () => {
+    expect(await idsFor('errors')).toEqual(['past-error']);
+  });
+
+  it('never returns deleted posts', async () => {
+    expect(await idsFor('scheduled')).not.toContain('deleted-queued');
+    expect(await idsFor('all')).not.toContain('deleted-queued');
+  });
+});

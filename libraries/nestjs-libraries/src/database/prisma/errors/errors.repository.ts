@@ -2,6 +2,16 @@ import { PrismaRepository } from '@gitroom/nestjs-libraries/database/prisma/pris
 import { Injectable } from '@nestjs/common';
 
 const UNKNOWN_TOKEN = 'An unknown error occurred';
+const WORKSPACE_PAGE_SIZE = 20;
+const WORKSPACE_DEFAULT_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+
+interface ListWorkspaceErrorsParams {
+  page?: number;
+  integrationId?: string;
+  platform?: string;
+  from?: string;
+  to?: string;
+}
 
 interface ListErrorsParams {
   page?: number;
@@ -49,6 +59,84 @@ export class ErrorsRepository {
       },
       post: { select: { id: true, content: true } },
     } as const;
+  }
+
+  // Workspace error log: one organization's errors, with the post's current
+  // state and channel. The channel's token is never selected.
+  async listWorkspaceErrors(orgId: string, params: ListWorkspaceErrorsParams) {
+    const page = Math.max(0, params.page || 0);
+    const skip = page * WORKSPACE_PAGE_SIZE;
+    // The 30 day floor applies only when no date range is given at all.
+    const createdAt: { gte?: Date; lte?: Date } = {};
+    if (params.from) {
+      createdAt.gte = new Date(params.from);
+    } else if (!params.to) {
+      createdAt.gte = new Date(Date.now() - WORKSPACE_DEFAULT_WINDOW_MS);
+    }
+    if (params.to) {
+      createdAt.lte = new Date(params.to);
+    }
+    const where: any = { organizationId: orgId, createdAt };
+    if (params.platform) {
+      where.platform = params.platform;
+    }
+    if (params.integrationId) {
+      where.post = { integrationId: params.integrationId };
+    }
+
+    const [items, total] = await Promise.all([
+      this._errors.model.errors.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take: WORKSPACE_PAGE_SIZE,
+        select: {
+          id: true,
+          message: true,
+          platform: true,
+          body: true,
+          createdAt: true,
+          post: {
+            select: {
+              id: true,
+              state: true,
+              publishDate: true,
+              deletedAt: true,
+              integration: {
+                select: {
+                  id: true,
+                  name: true,
+                  customName: true,
+                  picture: true,
+                  providerIdentifier: true,
+                },
+              },
+            },
+          },
+        },
+      }),
+      this._errors.model.errors.count({ where }),
+    ]);
+
+    return {
+      items,
+      total,
+      page,
+      limit: WORKSPACE_PAGE_SIZE,
+      hasMore: skip + items.length < total,
+    };
+  }
+
+  // Platforms present in one workspace's error rows, including channels that
+  // were since disconnected.
+  async listWorkspacePlatforms(orgId: string) {
+    const rows = await this._errors.model.errors.findMany({
+      where: { organizationId: orgId },
+      distinct: ['platform'],
+      select: { platform: true },
+      orderBy: { platform: 'asc' },
+    });
+    return rows.map((r) => r.platform);
   }
 
   async listPlatforms() {

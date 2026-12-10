@@ -14,6 +14,8 @@ COPY libraries/nestjs-libraries/src/dtos/posts/bulk.posts.dto.ts \
      /app/libraries/nestjs-libraries/src/dtos/posts/bulk.posts.dto.ts
 COPY libraries/nestjs-libraries/src/dtos/posts/update.post.attachments.dto.ts \
      /app/libraries/nestjs-libraries/src/dtos/posts/update.post.attachments.dto.ts
+COPY libraries/nestjs-libraries/src/dtos/posts/get.posts.list.dto.ts \
+     /app/libraries/nestjs-libraries/src/dtos/posts/get.posts.list.dto.ts
 COPY libraries/nestjs-libraries/src/dtos/media/bulk.delete.media.dto.ts \
      /app/libraries/nestjs-libraries/src/dtos/media/bulk.delete.media.dto.ts
 COPY libraries/nestjs-libraries/src/dtos/media/bulk.move.media.dto.ts \
@@ -58,6 +60,15 @@ COPY apps/frontend/src/components/launches/calendar.tsx \
      /app/apps/frontend/src/components/launches/calendar.tsx
 COPY apps/frontend/src/components/launches/calendar.context.tsx \
      /app/apps/frontend/src/components/launches/calendar.context.tsx
+COPY apps/frontend/src/components/launches/calendar.outcome.ts \
+     /app/apps/frontend/src/components/launches/calendar.outcome.ts
+COPY apps/frontend/src/components/error-log/error-log.utils.ts \
+     /app/apps/frontend/src/components/error-log/error-log.utils.ts
+COPY apps/frontend/src/components/error-log/use.error.log.ts \
+     /app/apps/frontend/src/components/error-log/use.error.log.ts
+COPY apps/frontend/src/components/error-log/error-log.component.tsx \
+     /app/apps/frontend/src/components/error-log/error-log.component.tsx
+COPY ["apps/frontend/src/app/(app)/(site)/error-log", "/app/apps/frontend/src/app/(app)/(site)/error-log"]
 COPY apps/frontend/src/components/launches/filters.tsx \
      /app/apps/frontend/src/components/launches/filters.tsx
 COPY apps/frontend/src/components/media/media.component.tsx \
@@ -185,6 +196,14 @@ COPY libraries/nestjs-libraries/src/upload/local.storage.ts \
      /app/libraries/nestjs-libraries/src/upload/local.storage.ts
 COPY apps/backend/src/api/routes/cleanup.controller.ts \
      /app/apps/backend/src/api/routes/cleanup.controller.ts
+COPY apps/backend/src/api/routes/error-log.controller.ts \
+     /app/apps/backend/src/api/routes/error-log.controller.ts
+COPY libraries/nestjs-libraries/src/database/prisma/errors/errors.repository.ts \
+     /app/libraries/nestjs-libraries/src/database/prisma/errors/errors.repository.ts
+COPY libraries/nestjs-libraries/src/database/prisma/errors/errors.service.ts \
+     /app/libraries/nestjs-libraries/src/database/prisma/errors/errors.service.ts
+COPY libraries/nestjs-libraries/src/dtos/errors/error-log.dto.ts \
+     /app/libraries/nestjs-libraries/src/dtos/errors/error-log.dto.ts
 COPY apps/frontend/src/components/settings/cleanup.component.tsx \
      /app/apps/frontend/src/components/settings/cleanup.component.tsx
 COPY apps/frontend/src/components/layout/settings.component.tsx \

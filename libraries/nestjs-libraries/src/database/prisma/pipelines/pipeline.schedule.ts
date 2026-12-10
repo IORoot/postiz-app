@@ -182,6 +182,37 @@ export const getUpcomingPipelineSlots = (
   );
 };
 
+// Projects each queued pipeline item onto its upcoming slot, the same way the
+// calendar does, and returns the projected date keyed by the item's posts.
+export const getQueuedPipelinePostDates = (
+  pipelines: {
+    timezone: string;
+    scheduleSlots: readonly PipelineScheduleSlotInput[];
+    queueItems: { posts: { id: string }[] }[];
+  }[],
+  from: Date
+): Map<string, Date> => {
+  const dates = new Map<string, Date>();
+  for (const pipeline of pipelines) {
+    const slots = getUpcomingPipelineSlots(
+      pipeline.scheduleSlots,
+      pipeline.timezone,
+      from,
+      pipeline.queueItems.length
+    );
+    pipeline.queueItems.forEach((item, index) => {
+      const projectedFor = slots[index];
+      if (!projectedFor) {
+        return;
+      }
+      for (const post of item.posts) {
+        dates.set(post.id, projectedFor);
+      }
+    });
+  }
+  return dates;
+};
+
 export const getPipelineScheduleOccurrencesInRange = (
   slots: readonly PipelineScheduleSlotInput[],
   timezoneName: string,
@@ -257,3 +288,33 @@ export const getNextPipelineSlot = (
   from: Date
 ): Date | undefined =>
   getUpcomingPipelineSlots(slots, timezoneName, from, 1)[0];
+
+// Applies projected dates to the upcoming posts, then orders the whole list
+// before slicing one page, so a queued post lands where its slot falls.
+export const pageProjectedPosts = <T extends { id: string; publishDate: Date }>(
+  posts: T[],
+  projectedDates: Map<string, Date>,
+  page: number,
+  limit: number
+) => {
+  const ordered = posts
+    .map((post) =>
+      projectedDates.has(post.id)
+        ? { ...post, publishDate: projectedDates.get(post.id)! }
+        : post
+    )
+    .sort(
+      (first, second) =>
+        first.publishDate.getTime() - second.publishDate.getTime() ||
+        first.id.localeCompare(second.id)
+    );
+  const skip = page * limit;
+
+  return {
+    posts: ordered.slice(skip, skip + limit),
+    total: ordered.length,
+    page,
+    limit,
+    hasMore: skip + limit < ordered.length,
+  };
+};

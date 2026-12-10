@@ -52,6 +52,7 @@ import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import i18next from 'i18next';
 import { AddEditModal } from '@gitroom/frontend/components/new-launch/add.edit.modal';
 import { CreationMethodBadge } from '@gitroom/frontend/components/launches/creation.method.badge';
+import { calendarOutcomeBadge } from '@gitroom/frontend/components/launches/calendar.outcome';
 import { deleteDialog } from '@gitroom/react/helpers/delete.dialog';
 import { useVariables } from '@gitroom/react/helpers/variable.context';
 import copy from 'copy-to-clipboard';
@@ -717,6 +718,8 @@ export const ListView = () => {
       ? t('no_draft_posts', 'No draft posts')
       : listState === 'published'
       ? t('no_published_posts', 'No published posts')
+      : listState === 'errors'
+      ? t('no_error_posts', 'No errors')
       : t('no_posts', 'No posts');
 
   // Use shared post actions hook
@@ -1361,6 +1364,7 @@ const CalendarItem: FC<{
   const preview = useCallback(() => {
     window.open(`/p/` + post.id + '?share=true', '_blank');
   }, [post]);
+  const outcome = calendarOutcomeBadge(state, post.publishDate);
   const [{ opacity }, dragRef] = useDrag(
     () => ({
       type: 'post',
@@ -1385,15 +1389,15 @@ const CalendarItem: FC<{
         selected
           ? 'rounded-[10px] ring-2 ring-btnPrimary'
           : [
-              state === 'ERROR' && 'rounded-[10px] ring-2 ring-red-500',
-              state === 'PUBLISHED' && 'rounded-[10px] ring-2 ring-green-500',
+              outcome === 'ERROR' && 'rounded-[10px] ring-2 ring-red-500',
+              outcome === 'PUBLISHED' && 'rounded-[10px] ring-2 ring-green-500',
             ]
       )}
       style={{
         opacity,
       }}
     >
-      {state === 'ERROR' && (
+      {outcome === 'ERROR' && (
         <div
           className={clsx(
             'absolute -top-[6px] -start-[6px] z-20 w-[18px] h-[18px] rounded-full bg-red-500 flex items-center justify-center text-white text-[11px] font-bold cursor-pointer',
@@ -1406,7 +1410,7 @@ const CalendarItem: FC<{
           !
         </div>
       )}
-      {state === 'PUBLISHED' && (
+      {outcome === 'PUBLISHED' && (
         <div
           className={clsx(
             'absolute -top-[6px] -start-[6px] z-20 w-[18px] h-[18px] rounded-full bg-green-500 flex items-center justify-center text-white text-[11px] font-bold',
