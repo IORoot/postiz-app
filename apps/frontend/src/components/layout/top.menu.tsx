@@ -297,6 +297,35 @@ export const useMenuItem = () => {
       requireBilling: true,
     },
     {
+      name: t('error_log', 'Error log'),
+      icon: (
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          width="20"
+          height="21"
+          viewBox="0 0 20 21"
+          fill="none"
+        >
+          <path
+            d="M8.57 3.6L1.92 15.12C1.45 15.93 2.03 16.95 2.96 16.95H17.04C17.97 16.95 18.55 15.93 18.08 15.12L11.43 3.6C10.97 2.8 9.03 2.8 8.57 3.6Z"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M10 8.2V11.9M10 14.1V14.2"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      ),
+      path: '/error-log',
+      role: ['ADMIN', 'SUPERADMIN'],
+    },
+    {
       name: t('billing', 'Billing'),
       icon: (
         <svg

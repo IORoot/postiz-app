@@ -62,6 +62,13 @@ COPY apps/frontend/src/components/launches/calendar.context.tsx \
      /app/apps/frontend/src/components/launches/calendar.context.tsx
 COPY apps/frontend/src/components/launches/calendar.outcome.ts \
      /app/apps/frontend/src/components/launches/calendar.outcome.ts
+COPY apps/frontend/src/components/error-log/error-log.utils.ts \
+     /app/apps/frontend/src/components/error-log/error-log.utils.ts
+COPY apps/frontend/src/components/error-log/use.error.log.ts \
+     /app/apps/frontend/src/components/error-log/use.error.log.ts
+COPY apps/frontend/src/components/error-log/error-log.component.tsx \
+     /app/apps/frontend/src/components/error-log/error-log.component.tsx
+COPY ["apps/frontend/src/app/(app)/(site)/error-log", "/app/apps/frontend/src/app/(app)/(site)/error-log"]
 COPY apps/frontend/src/components/launches/filters.tsx \
      /app/apps/frontend/src/components/launches/filters.tsx
 COPY apps/frontend/src/components/media/media.component.tsx \
