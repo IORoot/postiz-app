@@ -1,7 +1,9 @@
 # Rebuild patched backend, orchestrator and frontend on top of the official
 # image. Final size stays close to ghcr.io/gitroomhq/postiz-app:latest
 # (~4.8GB), not a from-scratch 9GB build.
-FROM ghcr.io/gitroomhq/postiz-app:latest AS build
+# Pinned to the last base image this overlay builds against (the upstream :latest of 2026-11-28).
+# Upstream :latest has since moved and no longer compiles with the overlaid files. To move forward, bump this digest and the one in the final stage together once the overlay is synced.
+FROM ghcr.io/gitroomhq/postiz-app:latest@sha256:875e61ac5d0ac43c3dec78a78a7032dfb03d9a8c6d4936ebb18adb606cc207c5 AS build
 WORKDIR /app
 
 COPY libraries/nestjs-libraries/src/database/prisma/posts/webhook.payload.ts \
@@ -220,7 +222,7 @@ ENV NODE_OPTIONS="--max-old-space-size=4096"
 RUN DATABASE_URL="postgresql://postiz:postiz@localhost:5432/postiz" pnpm run prisma-generate \
     && pnpm run build:orchestrator && pnpm run build:backend && pnpm run build:frontend
 
-FROM ghcr.io/gitroomhq/postiz-app:latest
+FROM ghcr.io/gitroomhq/postiz-app:latest@sha256:875e61ac5d0ac43c3dec78a78a7032dfb03d9a8c6d4936ebb18adb606cc207c5
 LABEL org.opencontainers.image.source="https://github.com/IORoot/postiz-app"
 USER root
 RUN apt-get update \
