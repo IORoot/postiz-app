@@ -322,47 +322,44 @@ export class PostsRepository {
     });
   }
 
-  // queuedPostIds are the pipeline-queued posts the calendar projects. They are
-  // stored as DRAFT with their creation time as publishDate, so they match by id.
-  async getPostsList(
+  private get postsListSelect() {
+    return {
+      id: true,
+      content: true,
+      publishDate: true,
+      releaseURL: true,
+      releaseId: true,
+      state: true,
+      intervalInDays: true,
+      group: true,
+      creationMethod: true,
+      tags: {
+        where: {
+          tag: {
+            deletedAt: null as Date | null,
+          },
+        },
+        select: {
+          tag: true,
+        },
+      },
+      integration: {
+        select: {
+          id: true,
+          providerIdentifier: true,
+          name: true,
+          picture: true,
+        },
+      },
+    } as const;
+  }
+
+  private buildPostsListWhere(
     orgId: string,
     query: GetPostsListDto,
-    queuedPostIds: string[] = []
+    stateScope: Record<string, any>
   ) {
-    const page = query.page || 0;
-    const limit = query.limit || 20;
-    const skip = page * limit;
-
-    const stateFilter = query.state || 'all';
-    const upcoming = stateFilter === 'scheduled' || stateFilter === 'all';
-    const stateAndDate =
-      stateFilter === 'scheduled'
-        ? {
-            state: State.QUEUE,
-          }
-        : stateFilter === 'draft'
-        ? { state: State.DRAFT }
-        : stateFilter === 'published'
-        ? { state: State.PUBLISHED }
-        : stateFilter === 'errors'
-        ? { state: State.ERROR }
-        : {
-            state: {
-              in: [State.QUEUE, State.DRAFT, State.PUBLISHED, State.ERROR],
-            },
-          };
-
-    const orderDirection: 'asc' | 'desc' =
-      stateFilter === 'published' || stateFilter === 'errors' ? 'desc' : 'asc';
-
-    // Published and errors already happened (publishDate in the past), so they
-    // keep every date; everything else stays upcoming.
-    const scope =
-      stateFilter === 'published' || stateFilter === 'errors'
-        ? stateAndDate
-        : { ...stateAndDate, publishDate: { gte: dayjs.utc().toDate() } };
-
-    const where = {
+    return {
       AND: [
         {
           OR: [
@@ -371,7 +368,7 @@ export class PostsRepository {
             },
           ],
         },
-        upcoming ? { OR: [scope, { id: { in: queuedPostIds } }] } : scope,
+        stateScope,
       ],
       deletedAt: null as Date | null,
       parentPostId: null as string | null,
@@ -392,6 +389,68 @@ export class PostsRepository {
           : {}),
       },
     };
+  }
+
+  // queuedPostIds are the pipeline-queued posts the calendar projects. They are
+  // stored as DRAFT with their creation time as publishDate, so they match by id.
+  // Upcoming states (scheduled, all) are ordered by projected pipeline date in
+  // the service, so this returns every matching row without paging.
+  getUpcomingPostsList(
+    orgId: string,
+    query: GetPostsListDto,
+    queuedPostIds: string[] = []
+  ) {
+    const stateFilter = query.state || 'all';
+    const stateAndDate =
+      stateFilter === 'scheduled'
+        ? { state: State.QUEUE }
+        : {
+            state: {
+              in: [State.QUEUE, State.DRAFT, State.PUBLISHED, State.ERROR],
+            },
+          };
+    const scope = {
+      ...stateAndDate,
+      publishDate: { gte: dayjs.utc().toDate() },
+    };
+
+    return this._post.model.post.findMany({
+      where: this.buildPostsListWhere(orgId, query, {
+        OR: [scope, { id: { in: queuedPostIds } }],
+      }),
+      orderBy: { publishDate: 'asc' },
+      select: this.postsListSelect,
+    });
+  }
+
+  async getPostsList(orgId: string, query: GetPostsListDto) {
+    const page = query.page || 0;
+    const limit = query.limit || 20;
+    const skip = page * limit;
+
+    const stateFilter = query.state || 'all';
+    const stateAndDate =
+      stateFilter === 'draft'
+        ? { state: State.DRAFT }
+        : stateFilter === 'published'
+        ? { state: State.PUBLISHED }
+        : stateFilter === 'errors'
+        ? { state: State.ERROR }
+        : undefined;
+    if (!stateAndDate) {
+      throw new Error(`getPostsList does not handle state "${stateFilter}"`);
+    }
+
+    // Published and errors already happened (publishDate in the past), so they
+    // keep every date; drafts stay upcoming.
+    const scope =
+      stateFilter === 'published' || stateFilter === 'errors'
+        ? stateAndDate
+        : { ...stateAndDate, publishDate: { gte: dayjs.utc().toDate() } };
+
+    const where = this.buildPostsListWhere(orgId, query, scope);
+    const orderDirection: 'asc' | 'desc' =
+      stateFilter === 'published' || stateFilter === 'errors' ? 'desc' : 'asc';
 
     const [posts, total] = await Promise.all([
       this._post.model.post.findMany({
@@ -401,35 +460,7 @@ export class PostsRepository {
         orderBy: {
           publishDate: orderDirection,
         },
-        select: {
-          id: true,
-          content: true,
-          publishDate: true,
-          releaseURL: true,
-          releaseId: true,
-          state: true,
-          intervalInDays: true,
-          group: true,
-          creationMethod: true,
-          tags: {
-            where: {
-              tag: {
-                deletedAt: null,
-              },
-            },
-            select: {
-              tag: true,
-            },
-          },
-          integration: {
-            select: {
-              id: true,
-              providerIdentifier: true,
-              name: true,
-              picture: true,
-            },
-          },
-        },
+        select: this.postsListSelect,
       }),
       this._post.model.post.count({ where }),
     ]);

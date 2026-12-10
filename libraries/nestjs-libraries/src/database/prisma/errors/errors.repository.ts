@@ -66,10 +66,13 @@ export class ErrorsRepository {
   async listWorkspaceErrors(orgId: string, params: ListWorkspaceErrorsParams) {
     const page = Math.max(0, params.page || 0);
     const skip = page * WORKSPACE_PAGE_SIZE;
-    const from = params.from
-      ? new Date(params.from)
-      : new Date(Date.now() - WORKSPACE_DEFAULT_WINDOW_MS);
-    const createdAt: { gte: Date; lte?: Date } = { gte: from };
+    // The 30 day floor applies only when no date range is given at all.
+    const createdAt: { gte?: Date; lte?: Date } = {};
+    if (params.from) {
+      createdAt.gte = new Date(params.from);
+    } else if (!params.to) {
+      createdAt.gte = new Date(Date.now() - WORKSPACE_DEFAULT_WINDOW_MS);
+    }
     if (params.to) {
       createdAt.lte = new Date(params.to);
     }
@@ -122,6 +125,18 @@ export class ErrorsRepository {
       limit: WORKSPACE_PAGE_SIZE,
       hasMore: skip + items.length < total,
     };
+  }
+
+  // Platforms present in one workspace's error rows, including channels that
+  // were since disconnected.
+  async listWorkspacePlatforms(orgId: string) {
+    const rows = await this._errors.model.errors.findMany({
+      where: { organizationId: orgId },
+      distinct: ['platform'],
+      select: { platform: true },
+      orderBy: { platform: 'asc' },
+    });
+    return rows.map((r) => r.platform);
   }
 
   async listPlatforms() {

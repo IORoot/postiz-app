@@ -39,9 +39,7 @@ export interface ErrorLogResponse {
 // Only fetches for workspace ADMINs (enabled), so other roles never call the endpoint.
 export const useErrorLog = (filters: ErrorLogFilters, enabled: boolean) => {
   const fetch = useFetch();
-  const key = enabled
-    ? `/error-log?${buildErrorLogQuery(filters)}`
-    : null;
+  const key = enabled ? `/error-log?${buildErrorLogQuery(filters)}` : null;
   return useSWR<ErrorLogResponse>(key, async (url: string) => {
     const res = await fetch(url);
     if (!res.ok) {
@@ -49,4 +47,20 @@ export const useErrorLog = (filters: ErrorLogFilters, enabled: boolean) => {
     }
     return res.json();
   });
+};
+
+// Platforms present in this workspace's error rows, so filters cover errors
+// from channels that are no longer connected.
+export const useErrorLogPlatforms = (enabled: boolean) => {
+  const fetch = useFetch();
+  return useSWR<string[]>(
+    enabled ? '/error-log/platforms' : null,
+    async (url: string) => {
+      const res = await fetch(url);
+      if (!res.ok) {
+        throw new Error('Failed to load error log platforms');
+      }
+      return res.json();
+    }
+  );
 };

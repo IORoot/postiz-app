@@ -10,6 +10,7 @@ import { PipelineRepository } from '@gitroom/nestjs-libraries/database/prisma/pi
 import {
   getQueuedPipelinePostDates,
   getUpcomingPipelineSlots,
+  pageProjectedPosts,
 } from '@gitroom/nestjs-libraries/database/prisma/pipelines/pipeline.schedule';
 import { CreatePostDto } from '@gitroom/nestjs-libraries/dtos/posts/create.post.dto';
 import { MediaDto } from '@gitroom/nestjs-libraries/dtos/media/media.dto';
@@ -575,29 +576,32 @@ export class PostsService {
   async getPostsList(orgId: string, query: GetPostsListDto) {
     const stateFilter = query.state || 'all';
     const upcoming = stateFilter === 'scheduled' || stateFilter === 'all';
-    const queuedPostDates = upcoming
-      ? getQueuedPipelinePostDates(
-          await this._pipelineRepository.getActivePipelinesForCalendar(orgId),
-          new Date()
-        )
-      : new Map<string, Date>();
-
-    const list = await this._postRepository.getPostsList(orgId, query, [
-      ...queuedPostDates.keys(),
-    ]);
-    const posts = list.posts.map((post) =>
-      queuedPostDates.has(post.id)
-        ? { ...post, publishDate: queuedPostDates.get(post.id) }
-        : post
-    );
-    if (upcoming) {
-      posts.sort(
-        (first, second) =>
-          first.publishDate.getTime() - second.publishDate.getTime()
+    if (!upcoming) {
+      return minifyPostsList(
+        await this._postRepository.getPostsList(orgId, query)
       );
     }
 
-    return minifyPostsList({ ...list, posts });
+    // Pipeline-queued posts are stored with old dates, so every upcoming row is
+    // loaded and ordered by projected date before the requested page is cut.
+    const queuedPostDates = getQueuedPipelinePostDates(
+      await this._pipelineRepository.getActivePipelinesForCalendar(orgId),
+      new Date()
+    );
+    const posts = await this._postRepository.getUpcomingPostsList(
+      orgId,
+      query,
+      [...queuedPostDates.keys()]
+    );
+
+    return minifyPostsList(
+      pageProjectedPosts(
+        posts,
+        queuedPostDates,
+        query.page || 0,
+        query.limit || 20
+      )
+    );
   }
 
   async updateMedia(id: string, imagesList: any[], convertToJPEG = false) {

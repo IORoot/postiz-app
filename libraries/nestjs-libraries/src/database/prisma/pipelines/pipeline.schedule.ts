@@ -288,3 +288,33 @@ export const getNextPipelineSlot = (
   from: Date
 ): Date | undefined =>
   getUpcomingPipelineSlots(slots, timezoneName, from, 1)[0];
+
+// Applies projected dates to the upcoming posts, then orders the whole list
+// before slicing one page, so a queued post lands where its slot falls.
+export const pageProjectedPosts = <T extends { id: string; publishDate: Date }>(
+  posts: T[],
+  projectedDates: Map<string, Date>,
+  page: number,
+  limit: number
+) => {
+  const ordered = posts
+    .map((post) =>
+      projectedDates.has(post.id)
+        ? { ...post, publishDate: projectedDates.get(post.id)! }
+        : post
+    )
+    .sort(
+      (first, second) =>
+        first.publishDate.getTime() - second.publishDate.getTime() ||
+        first.id.localeCompare(second.id)
+    );
+  const skip = page * limit;
+
+  return {
+    posts: ordered.slice(skip, skip + limit),
+    total: ordered.length,
+    page,
+    limit,
+    hasMore: skip + limit < ordered.length,
+  };
+};

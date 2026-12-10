@@ -122,13 +122,43 @@ const idsFor = async (
   state: string,
   queuedPostIds: string[] = ['pipeline-queued']
 ) => {
-  const result = await createRepository().getPostsList(
-    'org-1',
-    { page: 0, limit: 100, state } as any,
-    queuedPostIds
-  );
+  const repository = createRepository();
+  const query = { page: 0, limit: 100, state } as any;
+  if (state === 'scheduled' || state === 'all') {
+    const posts = await repository.getUpcomingPostsList(
+      'org-1',
+      query,
+      queuedPostIds
+    );
+    return posts.map((item: Row) => item.id);
+  }
+  const result = await repository.getPostsList('org-1', query);
   return result.posts.map((item: Row) => item.id);
 };
+
+describe('PostsRepository.getUpcomingPostsList', () => {
+  beforeEach(() => {
+    jest.useFakeTimers().setSystemTime(NOW);
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('returns every upcoming row unpaged, so the service can order by projected date', async () => {
+    const posts = await createRepository().getUpcomingPostsList(
+      'org-1',
+      { page: 1, limit: 1, state: 'all' } as any,
+      ['pipeline-queued']
+    );
+
+    expect(posts.map((item: Row) => item.id)).toEqual([
+      'pipeline-queued',
+      'future-queued',
+      'future-draft',
+    ]);
+  });
+});
 
 describe('PostsRepository.getPostsList', () => {
   beforeEach(() => {

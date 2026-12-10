@@ -15,10 +15,21 @@ export class ErrorLogController {
   // Same workspace role check as the cleanup controller
   @Get('/')
   list(@GetOrgFromRequest() org: OrgWithRole, @Query() query: GetErrorLogDto) {
+    this.assertWorkspaceAdmin(org);
+    return this._errorsService.listWorkspaceErrors(org.id, query);
+  }
+
+  // Platforms in this workspace's error rows, for the platform filter
+  @Get('/platforms')
+  platforms(@GetOrgFromRequest() org: OrgWithRole) {
+    this.assertWorkspaceAdmin(org);
+    return this._errorsService.listWorkspacePlatforms(org.id);
+  }
+
+  private assertWorkspaceAdmin(org: OrgWithRole) {
     const role = org.users?.[0]?.role;
     if (!['ADMIN', 'SUPERADMIN'].includes(role)) {
       throw new ForbiddenException();
     }
-    return this._errorsService.listWorkspaceErrors(org.id, query);
   }
 }

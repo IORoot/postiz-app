@@ -28,6 +28,10 @@ export class ErrorsService {
     return this._errorsRepository.listWorkspaceErrors(orgId, params);
   }
 
+  listWorkspacePlatforms(orgId: string) {
+    return this._errorsRepository.listWorkspacePlatforms(orgId);
+  }
+
   listPlatforms() {
     return this._errorsRepository.listPlatforms();
   }

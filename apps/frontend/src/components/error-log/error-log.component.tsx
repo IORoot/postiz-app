@@ -8,6 +8,7 @@ import { useIntegrationList } from '@gitroom/frontend/components/launches/helper
 import {
   ErrorLogItem,
   useErrorLog,
+  useErrorLogPlatforms,
 } from '@gitroom/frontend/components/error-log/use.error.log';
 import {
   errorLogPostStatus,
@@ -75,6 +76,7 @@ export const ErrorLogComponent: FC = () => {
   const user = useUser();
   const isAdmin = user?.role === 'ADMIN' || user?.role === 'SUPERADMIN';
   const { data: integrations } = useIntegrationList();
+  const { data: errorPlatforms } = useErrorLogPlatforms(isAdmin);
 
   const [page, setPage] = useState(0);
   const [integrationId, setIntegrationId] = useState('');
@@ -95,11 +97,7 @@ export const ErrorLogComponent: FC = () => {
     );
   }
 
-  const platforms = Array.from(
-    new Set<string>(
-      (integrations || []).map((i: { providerIdentifier: string }) => i.providerIdentifier)
-    )
-  );
+  const platforms = errorPlatforms || [];
 
   const resetPage = () => setPage(0);
 

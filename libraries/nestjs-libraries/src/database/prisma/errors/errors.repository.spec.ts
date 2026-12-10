@@ -33,6 +33,34 @@ describe('ErrorsRepository.listWorkspaceErrors', () => {
     expect(count).toHaveBeenCalledWith({ where });
   });
 
+  it('does not apply the 30 day floor when only an end date is given', async () => {
+    const { repository, findMany } = makeRepository();
+
+    await repository.listWorkspaceErrors(ORG, {
+      to: '2026-01-31T23:59:59.000Z',
+    });
+
+    expect(findMany.mock.calls[0][0].where.createdAt).toEqual({
+      lte: new Date('2026-01-31T23:59:59.000Z'),
+    });
+  });
+
+  it('lists the platforms present in the workspace errors only', async () => {
+    const { repository, findMany } = makeRepository();
+    findMany.mockResolvedValue([{ platform: 'x' }, { platform: 'linkedin' }]);
+
+    const platforms = await repository.listWorkspacePlatforms(ORG);
+
+    expect(findMany.mock.calls[0][0]).toEqual(
+      expect.objectContaining({
+        where: { organizationId: ORG },
+        distinct: ['platform'],
+        select: { platform: true },
+      })
+    );
+    expect(platforms).toEqual(['x', 'linkedin']);
+  });
+
   it('pages 20 rows at a time, newest first', async () => {
     const { repository, findMany } = makeRepository();
 
