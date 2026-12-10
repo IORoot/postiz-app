@@ -15,6 +15,19 @@ export class ErrorsService {
     return this._errorsRepository.listErrors(params);
   }
 
+  listWorkspaceErrors(
+    orgId: string,
+    params: {
+      page?: number;
+      integrationId?: string;
+      platform?: string;
+      from?: string;
+      to?: string;
+    }
+  ) {
+    return this._errorsRepository.listWorkspaceErrors(orgId, params);
+  }
+
   listPlatforms() {
     return this._errorsRepository.listPlatforms();
   }

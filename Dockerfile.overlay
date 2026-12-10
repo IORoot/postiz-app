@@ -185,6 +185,14 @@ COPY libraries/nestjs-libraries/src/upload/local.storage.ts \
      /app/libraries/nestjs-libraries/src/upload/local.storage.ts
 COPY apps/backend/src/api/routes/cleanup.controller.ts \
      /app/apps/backend/src/api/routes/cleanup.controller.ts
+COPY apps/backend/src/api/routes/error-log.controller.ts \
+     /app/apps/backend/src/api/routes/error-log.controller.ts
+COPY libraries/nestjs-libraries/src/database/prisma/errors/errors.repository.ts \
+     /app/libraries/nestjs-libraries/src/database/prisma/errors/errors.repository.ts
+COPY libraries/nestjs-libraries/src/database/prisma/errors/errors.service.ts \
+     /app/libraries/nestjs-libraries/src/database/prisma/errors/errors.service.ts
+COPY libraries/nestjs-libraries/src/dtos/errors/error-log.dto.ts \
+     /app/libraries/nestjs-libraries/src/dtos/errors/error-log.dto.ts
 COPY apps/frontend/src/components/settings/cleanup.component.tsx \
      /app/apps/frontend/src/components/settings/cleanup.component.tsx
 COPY apps/frontend/src/components/layout/settings.component.tsx \
