@@ -58,6 +58,8 @@ COPY apps/frontend/src/components/launches/calendar.tsx \
      /app/apps/frontend/src/components/launches/calendar.tsx
 COPY apps/frontend/src/components/launches/calendar.context.tsx \
      /app/apps/frontend/src/components/launches/calendar.context.tsx
+COPY apps/frontend/src/components/launches/calendar.outcome.ts \
+     /app/apps/frontend/src/components/launches/calendar.outcome.ts
 COPY apps/frontend/src/components/launches/filters.tsx \
      /app/apps/frontend/src/components/launches/filters.tsx
 COPY apps/frontend/src/components/media/media.component.tsx \
