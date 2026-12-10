@@ -182,6 +182,37 @@ export const getUpcomingPipelineSlots = (
   );
 };
 
+// Projects each queued pipeline item onto its upcoming slot, the same way the
+// calendar does, and returns the projected date keyed by the item's posts.
+export const getQueuedPipelinePostDates = (
+  pipelines: {
+    timezone: string;
+    scheduleSlots: readonly PipelineScheduleSlotInput[];
+    queueItems: { posts: { id: string }[] }[];
+  }[],
+  from: Date
+): Map<string, Date> => {
+  const dates = new Map<string, Date>();
+  for (const pipeline of pipelines) {
+    const slots = getUpcomingPipelineSlots(
+      pipeline.scheduleSlots,
+      pipeline.timezone,
+      from,
+      pipeline.queueItems.length
+    );
+    pipeline.queueItems.forEach((item, index) => {
+      const projectedFor = slots[index];
+      if (!projectedFor) {
+        return;
+      }
+      for (const post of item.posts) {
+        dates.set(post.id, projectedFor);
+      }
+    });
+  }
+  return dates;
+};
+
 export const getPipelineScheduleOccurrencesInRange = (
   slots: readonly PipelineScheduleSlotInput[],
   timezoneName: string,

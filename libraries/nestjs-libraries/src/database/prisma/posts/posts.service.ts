@@ -7,7 +7,10 @@ import {
 } from '@nestjs/common';
 import { PostsRepository } from '@gitroom/nestjs-libraries/database/prisma/posts/posts.repository';
 import { PipelineRepository } from '@gitroom/nestjs-libraries/database/prisma/pipelines/pipeline.repository';
-import { getUpcomingPipelineSlots } from '@gitroom/nestjs-libraries/database/prisma/pipelines/pipeline.schedule';
+import {
+  getQueuedPipelinePostDates,
+  getUpcomingPipelineSlots,
+} from '@gitroom/nestjs-libraries/database/prisma/pipelines/pipeline.schedule';
 import { CreatePostDto } from '@gitroom/nestjs-libraries/dtos/posts/create.post.dto';
 import { MediaDto } from '@gitroom/nestjs-libraries/dtos/media/media.dto';
 import dayjs from 'dayjs';
@@ -570,9 +573,31 @@ export class PostsService {
   }
 
   async getPostsList(orgId: string, query: GetPostsListDto) {
-    return minifyPostsList(
-      await this._postRepository.getPostsList(orgId, query)
+    const stateFilter = query.state || 'all';
+    const upcoming = stateFilter === 'scheduled' || stateFilter === 'all';
+    const queuedPostDates = upcoming
+      ? getQueuedPipelinePostDates(
+          await this._pipelineRepository.getActivePipelinesForCalendar(orgId),
+          new Date()
+        )
+      : new Map<string, Date>();
+
+    const list = await this._postRepository.getPostsList(orgId, query, [
+      ...queuedPostDates.keys(),
+    ]);
+    const posts = list.posts.map((post) =>
+      queuedPostDates.has(post.id)
+        ? { ...post, publishDate: queuedPostDates.get(post.id) }
+        : post
     );
+    if (upcoming) {
+      posts.sort(
+        (first, second) =>
+          first.publishDate.getTime() - second.publishDate.getTime()
+      );
+    }
+
+    return minifyPostsList({ ...list, posts });
   }
 
   async updateMedia(id: string, imagesList: any[], convertToJPEG = false) {

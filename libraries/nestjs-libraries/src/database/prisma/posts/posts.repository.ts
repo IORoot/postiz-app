@@ -322,12 +322,19 @@ export class PostsRepository {
     });
   }
 
-  async getPostsList(orgId: string, query: GetPostsListDto) {
+  // queuedPostIds are the pipeline-queued posts the calendar projects. They are
+  // stored as DRAFT with their creation time as publishDate, so they match by id.
+  async getPostsList(
+    orgId: string,
+    query: GetPostsListDto,
+    queuedPostIds: string[] = []
+  ) {
     const page = query.page || 0;
     const limit = query.limit || 20;
     const skip = page * limit;
 
     const stateFilter = query.state || 'all';
+    const upcoming = stateFilter === 'scheduled' || stateFilter === 'all';
     const stateAndDate =
       stateFilter === 'scheduled'
         ? {
@@ -337,6 +344,8 @@ export class PostsRepository {
         ? { state: State.DRAFT }
         : stateFilter === 'published'
         ? { state: State.PUBLISHED }
+        : stateFilter === 'errors'
+        ? { state: State.ERROR }
         : {
             state: {
               in: [State.QUEUE, State.DRAFT, State.PUBLISHED, State.ERROR],
@@ -344,7 +353,14 @@ export class PostsRepository {
           };
 
     const orderDirection: 'asc' | 'desc' =
-      stateFilter === 'published' ? 'desc' : 'asc';
+      stateFilter === 'published' || stateFilter === 'errors' ? 'desc' : 'asc';
+
+    // Published and errors already happened (publishDate in the past), so they
+    // keep every date; everything else stays upcoming.
+    const scope =
+      stateFilter === 'published' || stateFilter === 'errors'
+        ? stateAndDate
+        : { ...stateAndDate, publishDate: { gte: dayjs.utc().toDate() } };
 
     const where = {
       AND: [
@@ -355,13 +371,8 @@ export class PostsRepository {
             },
           ],
         },
+        upcoming ? { OR: [scope, { id: { in: queuedPostIds } }] } : scope,
       ],
-      ...stateAndDate,
-      // Published posts were already posted (publishDate in the past), so fetch
-      // all of them; everything else stays upcoming. Ordering handles the rest.
-      ...(stateFilter === 'published'
-        ? {}
-        : { publishDate: { gte: dayjs.utc().toDate() } }),
       deletedAt: null as Date | null,
       parentPostId: null as string | null,
       intervalInDays: null as number | null,

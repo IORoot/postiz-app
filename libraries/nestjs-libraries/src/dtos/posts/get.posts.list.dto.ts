@@ -9,7 +9,12 @@ import {
 } from 'class-validator';
 import { Transform } from 'class-transformer';
 
-export type PostListStateFilter = 'all' | 'scheduled' | 'draft' | 'published';
+export type PostListStateFilter =
+  | 'all'
+  | 'scheduled'
+  | 'draft'
+  | 'published'
+  | 'errors';
 
 export class GetPostsListDto {
   @IsOptional()
@@ -36,6 +41,6 @@ export class GetPostsListDto {
   integrations?: string[];
 
   @IsOptional()
-  @IsIn(['all', 'scheduled', 'draft', 'published'])
+  @IsIn(['all', 'scheduled', 'draft', 'published', 'errors'])
   state?: PostListStateFilter = 'all';
 }

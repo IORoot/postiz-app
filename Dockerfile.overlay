@@ -14,6 +14,8 @@ COPY libraries/nestjs-libraries/src/dtos/posts/bulk.posts.dto.ts \
      /app/libraries/nestjs-libraries/src/dtos/posts/bulk.posts.dto.ts
 COPY libraries/nestjs-libraries/src/dtos/posts/update.post.attachments.dto.ts \
      /app/libraries/nestjs-libraries/src/dtos/posts/update.post.attachments.dto.ts
+COPY libraries/nestjs-libraries/src/dtos/posts/get.posts.list.dto.ts \
+     /app/libraries/nestjs-libraries/src/dtos/posts/get.posts.list.dto.ts
 COPY libraries/nestjs-libraries/src/dtos/media/bulk.delete.media.dto.ts \
      /app/libraries/nestjs-libraries/src/dtos/media/bulk.delete.media.dto.ts
 COPY libraries/nestjs-libraries/src/dtos/media/bulk.move.media.dto.ts \
