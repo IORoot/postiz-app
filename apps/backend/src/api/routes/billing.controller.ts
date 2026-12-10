@@ -142,6 +142,7 @@ export class BillingController {
   }
 
   @Post('/sync')
+  @CheckPolicies([AuthorizationActions.Create, Sections.ADMIN])
   async sync(
     @GetOrgFromRequest() org: Organization,
     @GetUserFromRequest() user: User,
@@ -178,6 +179,7 @@ export class BillingController {
   }
 
   @Get('/')
+  @CheckPolicies([AuthorizationActions.Create, Sections.ADMIN])
   getCurrentBilling(@GetOrgFromRequest() org: Organization) {
     return this._paymentService.getSubscription(org.id);
   }
