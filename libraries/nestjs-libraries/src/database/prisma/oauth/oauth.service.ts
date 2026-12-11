@@ -624,9 +624,26 @@ export class OAuthService {
     return this._oauthRepository.deleteSelfHostedAuthorization(id);
   }
 
+  private async findActiveAuthorization(encryptedToken: string) {
+    const authorization = await this._oauthRepository.findByAccessToken(
+      encryptedToken
+    );
+    if (!authorization) {
+      return null;
+    }
+
+    const membership = authorization.user.organizations.find(
+      (org) => org.organizationId === authorization.organizationId
+    );
+    if (!membership) {
+      return null;
+    }
+
+    return { ...authorization, role: membership.role };
+  }
+
   async getOrgByOAuthToken(token: string) {
-    const encrypted = AuthService.fixedEncryption(token);
-    return this._oauthRepository.findByAccessToken(encrypted);
+    return this.findActiveAuthorization(AuthService.fixedEncryption(token));
   }
 
   async getUserInfo(authorization?: string) {
