@@ -11,6 +11,7 @@ import {
   getQueuedPipelinePostDates,
   getUpcomingPipelineSlots,
   pageProjectedPosts,
+  pipelinePostPublishDate,
 } from '@gitroom/nestjs-libraries/database/prisma/pipelines/pipeline.schedule';
 import { CreatePostDto } from '@gitroom/nestjs-libraries/dtos/posts/create.post.dto';
 import { MediaDto } from '@gitroom/nestjs-libraries/dtos/media/media.dto';
@@ -765,7 +766,11 @@ export class PostsService {
   // The main posts (one per channel, no comments) of a group, as the public API
   // shows them. Deleted posts are already left out by the repository.
   async getMainPostsByGroup(orgId: string, group: string) {
-    const loadAll = await this._postRepository.getPostsByGroup(orgId, group);
+    const [loadAll, pipelines] = await Promise.all([
+      this._postRepository.getPostsByGroup(orgId, group),
+      this._pipelineRepository.getActivePipelinesForCalendar(orgId),
+    ]);
+    const projectedDates = getQueuedPipelinePostDates(pipelines, new Date());
     return loadAll
       .filter((post) => !post.parentPostId)
       .map((post) => {
@@ -773,10 +778,12 @@ export class PostsService {
         try {
           image = JSON.parse(post.image || '[]');
         } catch (err) {}
+        const slot = pipelinePostPublishDate(post, projectedDates);
         return {
           id: post.id,
           state: post.state,
-          publishDate: post.publishDate,
+          publishDate: slot.publishDate,
+          slotSource: slot.slotSource,
           integration: {
             id: post.integration.id,
             providerIdentifier: post.integration.providerIdentifier,

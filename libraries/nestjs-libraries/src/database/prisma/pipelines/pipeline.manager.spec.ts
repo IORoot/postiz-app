@@ -38,8 +38,18 @@ const setup = () => {
       { postId: 'post-2', integration: 'ch-2' },
     ]),
     getMainPostsByGroup: jest.fn().mockResolvedValue([
-      { id: 'post-1', integration: { id: 'ch-1' } },
-      { id: 'post-2', integration: { id: 'ch-2' } },
+      {
+        id: 'post-1',
+        integration: { id: 'ch-1' },
+        publishDate: '2026-06-02T00:00:00.000Z',
+        slotSource: 'projected',
+      },
+      {
+        id: 'post-2',
+        integration: { id: 'ch-2' },
+        publishDate: '2026-06-02T00:00:00.000Z',
+        slotSource: 'projected',
+      },
     ]),
   };
   return {
@@ -57,10 +67,53 @@ describe('PipelineManager.enqueue', () => {
       id: 'item-1',
       group: expect.any(String),
       posts: [
-        { id: 'post-1', integration: 'ch-1' },
-        { id: 'post-2', integration: 'ch-2' },
+        {
+          id: 'post-1',
+          integration: 'ch-1',
+          publishDate: '2026-06-02T00:00:00.000Z',
+          slotSource: 'projected',
+        },
+        {
+          id: 'post-2',
+          integration: 'ch-2',
+          publishDate: '2026-06-02T00:00:00.000Z',
+          slotSource: 'projected',
+        },
       ],
     });
+  });
+
+  it('returns a null publish date when the queue has no projected slot', async () => {
+    const { manager, posts } = setup();
+    posts.getMainPostsByGroup.mockResolvedValue([
+      {
+        id: 'post-1',
+        integration: { id: 'ch-1' },
+        publishDate: null,
+        slotSource: null,
+      },
+      {
+        id: 'post-2',
+        integration: { id: 'ch-2' },
+        publishDate: null,
+        slotSource: null,
+      },
+    ]);
+    const result = await manager.enqueue('org-1', body);
+    expect(result.posts).toEqual([
+      {
+        id: 'post-1',
+        integration: 'ch-1',
+        publishDate: null,
+        slotSource: null,
+      },
+      {
+        id: 'post-2',
+        integration: 'ch-2',
+        publishDate: null,
+        slotSource: null,
+      },
+    ]);
   });
 
   it('returns the same posts on an idempotent repeat without creating again', async () => {
@@ -74,8 +127,18 @@ describe('PipelineManager.enqueue', () => {
       id: 'item-1',
       group: 'group-1',
       posts: [
-        { id: 'post-1', integration: 'ch-1' },
-        { id: 'post-2', integration: 'ch-2' },
+        {
+          id: 'post-1',
+          integration: 'ch-1',
+          publishDate: '2026-06-02T00:00:00.000Z',
+          slotSource: 'projected',
+        },
+        {
+          id: 'post-2',
+          integration: 'ch-2',
+          publishDate: '2026-06-02T00:00:00.000Z',
+          slotSource: 'projected',
+        },
       ],
     });
     expect(posts.getMainPostsByGroup).toHaveBeenCalledWith('org-1', 'group-1');

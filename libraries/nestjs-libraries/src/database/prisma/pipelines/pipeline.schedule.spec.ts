@@ -1,6 +1,7 @@
 import {
   getQueuedPipelinePostDates,
   pageProjectedPosts,
+  pipelinePostPublishDate,
 } from './pipeline.schedule';
 
 const everyDayAtMidnight = [0, 1, 2, 3, 4, 5, 6].map((dayOfWeek) => ({
@@ -44,6 +45,76 @@ describe('getQueuedPipelinePostDates', () => {
     );
 
     expect(dates.size).toBe(0);
+  });
+});
+
+describe('pipelinePostPublishDate', () => {
+  const stored = new Date('2026-01-01T00:00:00.000Z');
+  const projected = new Map([
+    ['queued', new Date('2026-06-02T00:00:00.000Z')],
+  ]);
+
+  it('returns the projected slot for an unclaimed pipeline post', () => {
+    expect(
+      pipelinePostPublishDate(
+        {
+          id: 'queued',
+          state: 'DRAFT',
+          publishDate: stored,
+          pipelineQueueItemId: 'item-1',
+        },
+        projected
+      )
+    ).toEqual({
+      publishDate: '2026-06-02T00:00:00.000Z',
+      slotSource: 'projected',
+    });
+  });
+
+  it('returns null when a queued pipeline post has no slot', () => {
+    expect(
+      pipelinePostPublishDate(
+        {
+          id: 'waiting',
+          state: 'DRAFT',
+          publishDate: stored,
+          pipelineQueueItemId: 'item-2',
+        },
+        projected
+      )
+    ).toEqual({ publishDate: null, slotSource: null });
+  });
+
+  it('returns the stored slot once the pipeline post is claimed', () => {
+    const claimed = new Date('2026-06-02T00:00:00.000Z');
+    expect(
+      pipelinePostPublishDate(
+        {
+          id: 'claimed',
+          state: 'QUEUE',
+          publishDate: claimed,
+          pipelineQueueItemId: 'item-3',
+        },
+        projected
+      )
+    ).toEqual({
+      publishDate: '2026-06-02T00:00:00.000Z',
+      slotSource: 'claimed',
+    });
+  });
+
+  it('leaves a post that is not in a pipeline on its stored date', () => {
+    expect(
+      pipelinePostPublishDate(
+        {
+          id: 'manual',
+          state: 'QUEUE',
+          publishDate: stored,
+          pipelineQueueItemId: null,
+        },
+        projected
+      )
+    ).toEqual({ publishDate: stored, slotSource: null });
   });
 });
 

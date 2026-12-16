@@ -116,13 +116,20 @@ export class PipelineManager {
       if (!queueItem) {
         throw new NotFoundException('Pipeline not found');
       }
+      const listed = await this._postsService.getMainPostsByGroup(orgId, group);
+      const byId = new Map(listed.map((post) => [post.id, post]));
       return {
         id: queueItem.id,
         group,
-        posts: created.map((post) => ({
-          id: post.postId,
-          integration: post.integration,
-        })),
+        posts: created.map((post) => {
+          const listedPost = byId.get(post.postId);
+          return {
+            id: post.postId,
+            integration: post.integration,
+            publishDate: listedPost?.publishDate ?? null,
+            slotSource: listedPost?.slotSource ?? null,
+          };
+        }),
       };
     } catch (error) {
       await this._pipelineRepository
@@ -157,6 +164,8 @@ export class PipelineManager {
       posts: posts.map((post) => ({
         id: post.id,
         integration: post.integration.id,
+        publishDate: post.publishDate,
+        slotSource: post.slotSource,
       })),
     };
   }

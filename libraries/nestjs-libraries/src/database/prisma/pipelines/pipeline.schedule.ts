@@ -213,6 +213,41 @@ export const getQueuedPipelinePostDates = (
   return dates;
 };
 
+// The public enqueue and group reads report this instead of the creation time
+// stored on an unclaimed pipeline draft. The projection is not written back.
+export const pipelinePostPublishDate = (
+  post: {
+    id: string;
+    state: string;
+    publishDate: Date;
+    pipelineQueueItemId?: string | null;
+  },
+  projectedDates: Map<string, Date>
+): {
+  publishDate: string | Date | null;
+  slotSource: 'projected' | 'claimed' | null;
+} => {
+  const projected = projectedDates.get(post.id);
+  if (projected) {
+    return { publishDate: projected.toISOString(), slotSource: 'projected' };
+  }
+
+  // Still queued, but the schedule has no slot for this position.
+  if (post.pipelineQueueItemId && post.state === 'DRAFT') {
+    return { publishDate: null, slotSource: null };
+  }
+
+  // Claim writes the slot onto publishDate and moves the post off DRAFT.
+  if (post.pipelineQueueItemId) {
+    return {
+      publishDate: post.publishDate.toISOString(),
+      slotSource: 'claimed',
+    };
+  }
+
+  return { publishDate: post.publishDate, slotSource: null };
+};
+
 export const getPipelineScheduleOccurrencesInRange = (
   slots: readonly PipelineScheduleSlotInput[],
   timezoneName: string,

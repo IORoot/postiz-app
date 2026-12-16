@@ -95,6 +95,7 @@ describe('GET /public/v1/posts/group/:group', () => {
         id: 'p1',
         state: 'QUEUE',
         publishDate: new Date('2026-01-01T10:00:00Z'),
+        slotSource: null,
         integration: { id: 'ch-1', providerIdentifier: 'youtube', name: 'LP' },
         image: [{ id: 'm1', path: 'a.mp4' }],
       },
@@ -104,6 +105,40 @@ describe('GET /public/v1/posts/group/:group', () => {
       posts,
     });
     expect(postsService.getMainPostsByGroup).toHaveBeenCalledWith('org-1', 'g1');
+  });
+
+  it('returns the projected publish date for an unclaimed pipeline post', async () => {
+    const posts = [
+      {
+        id: 'p1',
+        state: 'DRAFT',
+        publishDate: '2026-06-02T00:00:00.000Z',
+        slotSource: 'projected',
+        integration: { id: 'ch-1', providerIdentifier: 'youtube', name: 'LP' },
+        image: [],
+      },
+    ];
+    const { controller } = setup(posts);
+    await expect(controller.getPostsByGroup(org, 'g1')).resolves.toEqual({
+      posts,
+    });
+  });
+
+  it('returns a null publish date when a pipeline post has no slot yet', async () => {
+    const posts = [
+      {
+        id: 'p1',
+        state: 'DRAFT',
+        publishDate: null,
+        slotSource: null,
+        integration: { id: 'ch-1', providerIdentifier: 'youtube', name: 'LP' },
+        image: [],
+      },
+    ];
+    const { controller } = setup(posts);
+    await expect(controller.getPostsByGroup(org, 'g1')).resolves.toEqual({
+      posts,
+    });
   });
 
   it('returns 404 when the group has no posts left', async () => {
