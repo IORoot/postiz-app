@@ -169,8 +169,8 @@ export class PostsRepository {
   async getPosts(
     orgId: string,
     query: GetPostsDto,
-    // only the calendar gets the batch and thumbnail, the public API and the
-    // agent tool share this query
+    // the calendar gets the batch and thumbnail, and no posts still queued in a
+    // pipeline. The public API and the agent tool share this query
     options?: { calendar?: boolean }
   ) {
     // Use the provided start and end dates directly

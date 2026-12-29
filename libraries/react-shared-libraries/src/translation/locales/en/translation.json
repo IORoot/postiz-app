@@ -1029,5 +1029,8 @@
   "delete_post_shared_channels": "These channels can only be deleted together: {{channels}}. Are you sure you want to delete this post from all of them?",
   "channels_not_deleted": "Could not delete the post from",
   "channels_not_moved": "These channels were not moved",
-  "other_channels_will_move": "The other channels of this post move to the new time."
+  "other_channels_will_move": "The other channels of this post move to the new time.",
+  "post_failed_reschedule_warning": "Rescheduling will try to publish this post again to",
+  "failed_channels_check_first": "Publishing failed, but the post can still be live. To avoid a duplicate, first check",
+  "delete_posts_shared_channels": "Channels that can only be deleted together are deleted too, even when they are not selected."
 }

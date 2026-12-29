@@ -103,11 +103,14 @@ export const useBulkPostActions = (
   const deletePosts = useCallback(async () => {
     if (
       !(await deleteDialog(
-        t(
+        `${t(
           'are_you_sure_you_want_to_delete_posts',
           'Are you sure you want to delete the selected posts ({{n}})?',
           { n: posts.length }
-        )
+        )} ${t(
+          'delete_posts_shared_channels',
+          'Channels that can only be deleted together are deleted too, even when they are not selected.'
+        )}`
       ))
     ) {
       return;

@@ -85,10 +85,12 @@ export const groupCalendarPosts = (
   });
 };
 
-// The channels to ask about before a move: scheduling them publishes again
+// The channels to ask about before a move: scheduling them publishes again. A
+// failed one can be live too, when the platform never confirmed it.
 export const alreadyWentOut = (post: CalendarPost, now: Date = new Date()) =>
   !post.pipelineItemId &&
   (post.state === 'PUBLISHED' ||
+    post.state === 'ERROR' ||
     (post.state === 'QUEUE' &&
       dayjs.utc(post.actualDate || post.publishDate).isBefore(now)));
 

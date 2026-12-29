@@ -189,17 +189,17 @@ describe('groupCalendarPosts', () => {
 describe('alreadyWentOut', () => {
   const out = (overrides: any) => alreadyWentOut(post('1', 'a', overrides), now);
 
-  it('is true for a published post and a queued one that was due', () => {
+  it('is true for a published post, a failed one and a queued one that was due', () => {
     expect(out({ state: 'PUBLISHED', publishDate: past })).toBe(true);
+    expect(out({ state: 'ERROR', publishDate: past })).toBe(true);
     expect(out({ state: 'QUEUE', publishDate: '2026-06-14T09:00:00' })).toBe(
       true
     );
   });
 
-  it('is false for a post that still waits, a draft and a failed post', () => {
+  it('is false for a post that still waits and a draft', () => {
     expect(out({ state: 'QUEUE' })).toBe(false);
     expect(out({ state: 'DRAFT', publishDate: past })).toBe(false);
-    expect(out({ state: 'ERROR', publishDate: past })).toBe(false);
   });
 
   it('looks at the real date of a recurring post, not at the repeat', () => {

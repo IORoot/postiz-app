@@ -328,9 +328,37 @@ const usePostActions = (onMutate?: () => void) => {
       async () => {
         const channelNames = (posts: { integration?: { name: string } }[]) =>
           posts.map((p) => p.integration?.name).join(', ');
-        const groups = Object.entries(groupBy(boxPosts, 'group')).map(
-          ([group, posts]) => ({ group, names: channelNames(posts) })
-        );
+        // deleting works on a group, which can hold channels that are not in
+        // this box: moved to another time, or hidden by the channel filter
+        const groups:
+          | { group: string; names: string; size: number }[]
+          | undefined = await Promise.all(
+          Object.entries(groupBy(boxPosts, 'group')).map(
+            async ([group, posts]) => {
+              const response = await fetch(`/posts/group/${group}`);
+              if (!response.ok) {
+                throw new Error(`Could not load the group ${group}`);
+              }
+              const channels = (await response.json()).posts.filter(
+                (row: any) => !row.parentPostId
+              );
+              const shared: CalendarPost[] =
+                channels.length > 1 ? channels : posts;
+              return {
+                group,
+                names: channelNames(shared),
+                size: shared.length,
+              };
+            }
+          )
+        ).catch(() => undefined);
+        if (!groups) {
+          toaster.show(
+            t('bulk_posts_failed', 'Something went wrong, please try again'),
+            'warning'
+          );
+          return;
+        }
         let toDelete = groups;
 
         if (groups.length > 1) {
@@ -375,23 +403,14 @@ const usePostActions = (onMutate?: () => void) => {
             return;
           }
         } else {
-          // deleting works on a group, which can hold channels that are not in
-          // this box: moved to another time, or hidden by the channel filter
-          const loaded = await fetch(`/posts/group/${post.group}`)
-            .then((response) => response.json())
-            .catch(() => undefined);
-          const channelRoots = (loaded?.posts || []).filter(
-            (row: any) => !row.parentPostId
-          );
-          const shared = channelRoots.length > 1 ? channelRoots : boxPosts;
           if (
             !(await deleteDialog(
-              shared.length > 1
+              groups[0].size > 1
                 ? t(
                     'delete_post_shared_channels',
                     'These channels can only be deleted together: {{channels}}. Are you sure you want to delete this post from all of them?',
                     {
-                      channels: channelNames(shared),
+                      channels: groups[0].names,
                       interpolation: { escapeValue: false },
                     }
                   )
@@ -407,7 +426,6 @@ const usePostActions = (onMutate?: () => void) => {
           ) {
             return;
           }
-          toDelete = [{ group: post.group, names: channelNames(shared) }];
         }
 
         const failed = (
@@ -1082,6 +1100,7 @@ export const CalendarColumn: FC<{
 
       // Check if channels are already published or queued in the past
       const wentOut = item.posts.filter((post) => alreadyWentOut(post));
+      const wentWrong = wentOut.filter((post) => post.state === 'ERROR');
       if (wentOut.length) {
         const whatToDo = await new Promise<'schedule' | 'update' | 'cancel'>(
           (resolve) => {
@@ -1090,12 +1109,29 @@ export const CalendarColumn: FC<{
               children: (
                 <div className="flex flex-col">
                   <div className="text-[20px] mb-[20px]">
-                    {t(
-                      'post_already_published_republish_warning',
-                      'This post was already published. Republishing will publish it again to'
-                    )}{' '}
+                    {wentWrong.length === wentOut.length
+                      ? t(
+                          'post_failed_reschedule_warning',
+                          'Rescheduling will try to publish this post again to'
+                        )
+                      : t(
+                          'post_already_published_republish_warning',
+                          'This post was already published. Republishing will publish it again to'
+                        )}{' '}
                     {wentOut.map((post) => post.integration.name).join(', ')}{' '}
                     {t('republish_at', 'at')} {getDate.format('DD/MM/YYYY HH:mm')}.
+                    {!!wentWrong.length && (
+                      <div className="mt-[10px]">
+                        {t(
+                          'failed_channels_check_first',
+                          'Publishing failed, but the post can still be live. To avoid a duplicate, first check'
+                        )}{' '}
+                        {wentWrong
+                          .map((post) => post.integration.name)
+                          .join(', ')}
+                        .
+                      </div>
+                    )}
                     {wentOut.length < item.posts.length && (
                       <div className="mt-[10px]">
                         {t(
@@ -1720,7 +1756,7 @@ const CalendarBoxItem: FC<
           )}
         >
           {box.display.state === 'DRAFT' &&
-          !(box.display as { pipelineItemId?: string }).pipelineItemId
+          !box.display.pipelineItemId
             ? t('draft', 'Draft') + ': '
             : ''}
           {stripHtmlValidation('none', content, false, true, false) ||
