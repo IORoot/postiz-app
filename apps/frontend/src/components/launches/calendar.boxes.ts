@@ -1,6 +1,6 @@
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
-import { sortBy } from 'lodash';
+import { groupBy, partition, sortBy } from 'lodash';
 import type { Integration, Post, Tags } from '@prisma/client';
 import {
   CalendarOutcome,
@@ -17,6 +17,10 @@ export type CalendarPost = Post & {
   // first attachment, only sent to the calendar
   thumbnail?: string | null;
   isVideo?: boolean;
+  // only on the projection of a pipeline item that is still queued
+  pipelineItemId?: string;
+  // the real date of a recurring post, publishDate is the repeat
+  actualDate?: string;
 };
 
 export interface CalendarBox {
@@ -79,4 +83,48 @@ export const groupCalendarPosts = (
         : null,
     };
   });
+};
+
+// The channels to ask about before a move: scheduling them publishes again
+export const alreadyWentOut = (post: CalendarPost, now: Date = new Date()) =>
+  !post.pipelineItemId &&
+  (post.state === 'PUBLISHED' ||
+    (post.state === 'QUEUE' &&
+      dayjs.utc(post.actualDate || post.publishDate).isBefore(now)));
+
+// The requests that move the channels of a box. `answer` is only for the
+// channels in `asked`. The others never send republish, so the server refuses
+// them when they were published after the calendar loaded.
+export const moveRequests = (
+  posts: CalendarPost[],
+  date: string,
+  asked: CalendarPost[],
+  answer: 'schedule' | 'update'
+) => {
+  const [queued, scheduled] = partition(posts, (post) => post.pipelineItemId);
+  return [
+    ...Object.entries(groupBy(queued, 'pipelineItemId')).map(
+      ([itemId, itemPosts]) => ({
+        posts: itemPosts,
+        url: `/pipelines/items/${itemId}/schedule`,
+        method: 'POST',
+        body: { date },
+      })
+    ),
+    ...scheduled.map((post) => {
+      const action = asked.includes(post) ? answer : 'schedule';
+      return {
+        posts: [post],
+        url: `/posts/${post.id}/date`,
+        method: 'PUT',
+        body: {
+          date,
+          action,
+          ...(asked.includes(post) && action === 'schedule'
+            ? { republish: true }
+            : {}),
+        },
+      };
+    }),
+  ];
 };

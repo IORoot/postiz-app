@@ -1,4 +1,8 @@
-import { groupCalendarPosts } from './calendar.boxes';
+import {
+  alreadyWentOut,
+  groupCalendarPosts,
+  moveRequests,
+} from './calendar.boxes';
 
 const now = new Date('2026-06-15T12:00:00.000Z');
 const future = '2026-06-16T09:00:00.000Z';
@@ -179,5 +183,82 @@ describe('groupCalendarPosts', () => {
       post('2', 'c', { batchId: 'b' }),
     ]);
     expect(without.display.id).toBe('1');
+  });
+});
+
+describe('alreadyWentOut', () => {
+  const out = (overrides: any) => alreadyWentOut(post('1', 'a', overrides), now);
+
+  it('is true for a published post and a queued one that was due', () => {
+    expect(out({ state: 'PUBLISHED', publishDate: past })).toBe(true);
+    expect(out({ state: 'QUEUE', publishDate: '2026-06-14T09:00:00' })).toBe(
+      true
+    );
+  });
+
+  it('is false for a post that still waits, a draft and a failed post', () => {
+    expect(out({ state: 'QUEUE' })).toBe(false);
+    expect(out({ state: 'DRAFT', publishDate: past })).toBe(false);
+    expect(out({ state: 'ERROR', publishDate: past })).toBe(false);
+  });
+
+  it('looks at the real date of a recurring post, not at the repeat', () => {
+    expect(out({ state: 'QUEUE', actualDate: past, intervalInDays: 7 })).toBe(
+      true
+    );
+  });
+
+  it('is false for a pipeline item that is still queued', () => {
+    expect(out({ publishDate: past, pipelineItemId: 'item' })).toBe(false);
+  });
+});
+
+describe('moveRequests', () => {
+  const date = '2026-06-20T10:00:00';
+  const published = post('1', 'a', { state: 'PUBLISHED', publishDate: past });
+  const waiting = post('2', 'c');
+
+  it('only publishes again the channels that were asked about', () => {
+    expect(
+      moveRequests([published, waiting], date, [published], 'schedule')
+    ).toEqual([
+      {
+        posts: [published],
+        url: '/posts/1/date',
+        method: 'PUT',
+        body: { date, action: 'schedule', republish: true },
+      },
+      {
+        posts: [waiting],
+        url: '/posts/2/date',
+        method: 'PUT',
+        body: { date, action: 'schedule' },
+      },
+    ]);
+  });
+
+  it('still reschedules the waiting channels when a published one is only updated', () => {
+    expect(
+      moveRequests([published, waiting], date, [published], 'update').map(
+        ({ body }) => body
+      )
+    ).toEqual([
+      { date, action: 'update' },
+      { date, action: 'schedule' },
+    ]);
+  });
+
+  it('moves a queued pipeline item with one request', () => {
+    const queued = ['1', '2'].map((id) =>
+      post(id, id, { group: 'g', state: 'DRAFT', pipelineItemId: 'item' })
+    );
+    expect(moveRequests(queued, date, [], 'schedule')).toEqual([
+      {
+        posts: queued,
+        url: '/pipelines/items/item/schedule',
+        method: 'POST',
+        body: { date },
+      },
+    ]);
   });
 });
