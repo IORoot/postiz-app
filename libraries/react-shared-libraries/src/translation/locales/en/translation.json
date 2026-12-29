@@ -1031,6 +1031,6 @@
   "channels_not_moved": "These channels were not moved",
   "other_channels_will_move": "The other channels of this post move to the new time.",
   "post_failed_reschedule_warning": "Rescheduling will try to publish this post again to",
-  "failed_channels_check_first": "Publishing failed, but the post can still be live. To avoid a duplicate, first check",
+  "failed_channels_check_first": "Publishing failed on {{channels}}, but the post can still be live there. Check first, to avoid a duplicate.",
   "delete_posts_shared_channels": "Channels that can only be deleted together are deleted too, even when they are not selected."
 }

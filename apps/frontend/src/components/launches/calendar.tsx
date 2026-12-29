@@ -1124,12 +1124,14 @@ export const CalendarColumn: FC<{
                       <div className="mt-[10px]">
                         {t(
                           'failed_channels_check_first',
-                          'Publishing failed, but the post can still be live. To avoid a duplicate, first check'
-                        )}{' '}
-                        {wentWrong
-                          .map((post) => post.integration.name)
-                          .join(', ')}
-                        .
+                          'Publishing failed on {{channels}}, but the post can still be live there. Check first, to avoid a duplicate.',
+                          {
+                            channels: wentWrong
+                              .map((post) => post.integration.name)
+                              .join(', '),
+                            interpolation: { escapeValue: false },
+                          }
+                        )}
                       </div>
                     )}
                     {wentOut.length < item.posts.length && (
