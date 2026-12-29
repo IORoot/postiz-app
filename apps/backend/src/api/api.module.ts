@@ -62,6 +62,8 @@ import { FarcasterProvider } from '@gitroom/backend/services/auth/providers/farc
 import { WalletProvider } from '@gitroom/backend/services/auth/providers/wallet.provider';
 import { OauthProvider } from '@gitroom/backend/services/auth/providers/oauth.provider';
 import { StripeController } from '@gitroom/backend/api/routes/stripe.controller';
+import { SystemStatusMonitor } from '@gitroom/backend/services/system-status.monitor';
+import { ScheduleModule } from '@nestjs/schedule';
 
 const authenticatedController = [
   UsersController,
@@ -90,7 +92,7 @@ const authenticatedController = [
   AdminController,
 ];
 @Module({
-  imports: [UploadModule],
+  imports: [UploadModule, ScheduleModule.forRoot()],
   controllers: process.env.MCP_ONLY
     ? [
         RootController,
@@ -137,6 +139,7 @@ const authenticatedController = [
     FarcasterProvider,
     WalletProvider,
     OauthProvider,
+    SystemStatusMonitor,
   ],
   get exports() {
     return [...this.imports, ...this.providers];

@@ -31,7 +31,7 @@ export const startLoop = async (
   });
 };
 
-const isAlreadyStarted = (error: unknown): boolean => {
+export const isAlreadyStarted = (error: unknown): boolean => {
   const value = error as { name?: string; message?: string };
   return (
     value?.name === 'WorkflowExecutionAlreadyStartedError' ||

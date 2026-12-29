@@ -16,6 +16,7 @@ import { SystemStatusRepository } from '@gitroom/nestjs-libraries/database/prism
 import { PipelineRepository } from '@gitroom/nestjs-libraries/database/prisma/pipelines/pipeline.repository';
 import { getQueuedPipelinePostDates } from '@gitroom/nestjs-libraries/database/prisma/pipelines/pipeline.schedule';
 import {
+  isAlreadyStarted,
   LOOPS,
   loopsEnabled,
   startLoop,
@@ -50,6 +51,27 @@ const LOOP_CHECKS = {
 const LOOPS_OFF =
   'Turned off, because the RUN_CRON setting is not set. To turn it on, set RUN_CRON to true and restart the Postiz container.';
 
+const MONITOR_LOCK_KEY = 'system-status:lock';
+// Not released, so several backends together also run once a minute. Longer
+// than a run can take, shorter than the minute between runs.
+const MONITOR_LOCK_MS = 50 * 1000;
+const PROBLEMS_KEY = 'system-status:problems';
+// A problem is over after 5 ok readings in a row, a minute apart. One is not
+// enough: a loop that starts a fresh history looks ok until its first check
+// fails, which takes the scheduler up to 2 minutes.
+// shortcut: a missed-post check that hangs can look ok for 10 minutes after its
+// daily reset, raise this if that gives false recoveries.
+const RECOVERED_AFTER = 5;
+
+export interface SystemProblem {
+  firstSeen: string;
+  // since the last problem reading
+  okReadings: number;
+}
+
+// By row key
+export type SystemProblems = Record<string, SystemProblem>;
+
 type Failure =
   WorkflowExecutionDescription['raw']['pendingActivities'][number]['lastFailure'];
 
@@ -59,6 +81,11 @@ type StatusPost = Awaited<
 
 @Injectable()
 export class SystemStatusService {
+  // Used while Redis is down
+  private _problems: SystemProblems = {};
+  // Redis missed the last save, so the memory is newer
+  private _unsaved = false;
+
   constructor(
     private _systemStatusRepository: SystemStatusRepository,
     private _temporalService: TemporalService,
@@ -66,11 +93,97 @@ export class SystemStatusService {
   ) {}
 
   async getStatus(org: string): Promise<SystemStatusRow[]> {
+    const { rows, databaseUp } = await this.checkSystem(org);
+    return [...rows, ...(await Promise.all(this.postRows(org, databaseUp)))];
+  }
+
+  // Runs every minute in the backend, for the whole install. Never throws.
+  // Returns the current problems, or nothing when another backend has this run.
+  async monitor(): Promise<SystemProblems | undefined> {
+    try {
+      const lock = await this.redisCall('monitor lock', () =>
+        ioRedis.set(MONITOR_LOCK_KEY, '1', 'PX', MONITOR_LOCK_MS, 'NX')
+      );
+      // Undefined is Redis being down: then every backend runs
+      if (lock === null) {
+        this._unsaved = false;
+        return undefined;
+      }
+
+      const { rows, stoppedLoops } = await this.checkSystem();
+      const problems = await this.trackProblems(rows);
+
+      // A loop is only known to be stopped when loops are on and Temporal is up
+      if (rows.find((row) => row.key === 'orchestrator')?.state === 'ok') {
+        await Promise.all(stoppedLoops.map((loop) => this.startStopped(loop)));
+      }
+      return problems;
+    } catch (err) {
+      console.error('The system status monitor failed:', err);
+      return undefined;
+    }
+  }
+
+  private startStopped(loop: SystemLoop) {
+    return this.attempt(`start ${loop}`, () =>
+      this.temporalCall(async () => {
+        try {
+          await startLoop(this._temporalService, loop);
+          console.info(`Started ${loop} again, it was not running`);
+        } catch (err) {
+          if (!isAlreadyStarted(err)) {
+            throw err;
+          }
+        }
+      })
+    );
+  }
+
+  private async trackProblems(rows: SystemStatusRow[]) {
+    const stored = this._unsaved
+      ? undefined
+      : await this.redisCall('read problems', async () =>
+          JSON.parse((await ioRedis.get(PROBLEMS_KEY)) || 'null')
+        );
+    const problems: SystemProblems = { ...(stored || this._problems) };
+    const states = new Map(rows.map((row) => [row.key, row.state]));
+
+    for (const [key, problem] of Object.entries(problems)) {
+      // Without the database it is not known which platforms are connected
+      const state =
+        states.get(key) ||
+        (key.startsWith('worker:') ? states.get('workers') : undefined);
+      if (state === 'unknown') {
+        continue;
+      }
+      const okReadings = state === 'ok' ? problem.okReadings + 1 : 0;
+      // No row, or turned off: there is nothing left to be wrong
+      if (!state || state === 'off' || okReadings >= RECOVERED_AFTER) {
+        delete problems[key];
+      } else {
+        problems[key] = { ...problem, okReadings };
+      }
+    }
+    for (const { key, state } of rows) {
+      if (state === 'problem' && !problems[key]) {
+        problems[key] = { firstSeen: new Date().toISOString(), okReadings: 0 };
+      }
+    }
+
+    this._problems = problems;
+    this._unsaved = !(await this.redisCall('save problems', () =>
+      ioRedis.set(PROBLEMS_KEY, JSON.stringify(problems))
+    ));
+    return problems;
+  }
+
+  // Every row that is not about posts. Without an org, for all workspaces.
+  private async checkSystem(org?: string) {
     const [providers, redis, temporal] = await Promise.all([
       this.attempt('database', () =>
         this._systemStatusRepository.getConnectedProviders(org)
       ),
-      this.attempt('redis', async () => {
+      this.redisCall('redis', async () => {
         await ioRedis.get('system-status');
         return true;
       }),
@@ -82,8 +195,21 @@ export class SystemStatusService {
     ]);
 
     const orchestrator = this.orchestratorRow(!!temporal);
+    const loops = [SystemLoop.PIPELINE_SCHEDULER, SystemLoop.MISSED_POSTS].map(
+      (loop) => ({
+        loop,
+        run:
+          loopsEnabled() && temporal
+            ? this.attempt(loop, () =>
+                this.temporalCall((connection) =>
+                  this.readLoop(connection, loop)
+                )
+              )
+            : undefined,
+      })
+    );
 
-    return [
+    const rows: SystemStatusRow[] = [
       providers
         ? { key: 'database', state: 'ok', reason: 'The database is responding.' }
         : {
@@ -111,11 +237,18 @@ export class SystemStatusService {
       ...(await Promise.all([
         orchestrator,
         ...this.platformRows(providers, !!temporal),
-        this.loopRow(SystemLoop.PIPELINE_SCHEDULER, !!temporal, orchestrator),
-        this.loopRow(SystemLoop.MISSED_POSTS, !!temporal, orchestrator),
-        ...this.postRows(org, !!providers),
+        ...loops.map(({ loop, run }) =>
+          this.loopRow(loop, !!temporal, run, orchestrator)
+        ),
       ])),
     ];
+    const stoppedLoops: SystemLoop[] = [];
+    for (const { loop, run } of loops) {
+      if ((await run)?.running === false) {
+        stoppedLoops.push(loop);
+      }
+    }
+    return { rows, stoppedLoops, databaseUp: !!providers };
   }
 
   // Ends the current run, if any, and starts a new one
@@ -218,6 +351,7 @@ export class SystemStatusService {
   private async loopRow(
     key: SystemLoop,
     temporalUp: boolean,
+    pendingRun: ReturnType<SystemStatusService['readLoop']> | undefined,
     orchestrator: Promise<SystemStatusRow>
   ): Promise<SystemStatusRow> {
     if (!loopsEnabled()) {
@@ -227,9 +361,7 @@ export class SystemStatusService {
       return { key, state: 'unknown', reason: 'Waiting for Temporal.' };
     }
 
-    const run = await this.attempt(key, () =>
-      this.temporalCall((connection) => this.readLoop(connection, key))
-    );
+    const run = await pendingRun;
     if (!run) {
       return {
         key,
@@ -498,6 +630,17 @@ export class SystemStatusService {
     return connection.withDeadline(Date.now() + CHECK_TIMEOUT_MS, () =>
       call(connection)
     );
+  }
+
+  // While disconnected, the client keeps commands and sends them after the
+  // reconnect. The status is only missing on the in-memory stand-in.
+  private redisCall<T>(name: string, run: () => Promise<T>) {
+    return this.attempt(name, async () => {
+      if (ioRedis.status && ioRedis.status !== 'ready') {
+        throw new Error(`Redis is ${ioRedis.status}`);
+      }
+      return run();
+    });
   }
 
   // Undefined when the check fails or hangs. The error is only logged, it can

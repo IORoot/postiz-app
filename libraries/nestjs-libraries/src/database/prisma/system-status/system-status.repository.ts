@@ -33,10 +33,11 @@ export class SystemStatusRepository {
     private _post: PrismaRepository<'post'>
   ) {}
 
-  async getConnectedProviders(org: string) {
+  // Every workspace when no org is given
+  async getConnectedProviders(org?: string) {
     const integrations = await this._integration.model.integration.findMany({
       where: {
-        organizationId: org,
+        ...(org ? { organizationId: org } : {}),
         deletedAt: null,
         disabled: false,
         inBetweenSteps: false,

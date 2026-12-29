@@ -6,7 +6,7 @@ import { SystemLoop } from '@gitroom/nestjs-libraries/dtos/system-status/system-
 import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
 
 jest.mock('@gitroom/nestjs-libraries/redis/redis.service', () => ({
-  ioRedis: { get: jest.fn() },
+  ioRedis: { get: jest.fn(), set: jest.fn() },
 }));
 
 // The DTO module pulls in an ESM-only HTML sanitizer that the status never uses.
@@ -637,6 +637,255 @@ describe('SystemStatusService', () => {
     await expect(service.restartLoop(SystemLoop.MISSED_POSTS)).rejects.toThrow(
       'The restart could not be confirmed'
     );
+  });
+});
+
+describe('SystemStatusService monitor', () => {
+  const originalRunCron = process.env.RUN_CRON;
+  const redis = ioRedis as unknown as {
+    get: jest.Mock;
+    set: jest.Mock;
+    status?: string;
+  };
+  let store: Map<string, string>;
+
+  beforeEach(() => {
+    process.env.RUN_CRON = 'true';
+    jest.useFakeTimers({ now: NOW });
+    jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    jest.spyOn(console, 'info').mockImplementation(() => undefined);
+    store = new Map();
+    redisUp();
+  });
+
+  afterEach(() => {
+    if (originalRunCron === undefined) {
+      delete process.env.RUN_CRON;
+    } else {
+      process.env.RUN_CRON = originalRunCron;
+    }
+    delete redis.status;
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  const redisUp = () => {
+    redis.get.mockReset().mockImplementation(async (key) => store.get(key) ?? null);
+    redis.set.mockReset().mockImplementation(async (key, value, ...options) => {
+      if (options.includes('NX') && store.has(key)) {
+        return null;
+      }
+      store.set(key, value);
+      return 'OK';
+    });
+  };
+  const redisDown = () => {
+    redis.get.mockReset().mockRejectedValue(new Error(SECRET));
+    redis.set.mockReset().mockRejectedValue(new Error(SECRET));
+  };
+
+  // One run a minute. The lock of the previous run has expired by then.
+  const minute = async (service: SystemStatusService) => {
+    store.delete('system-status:lock');
+    const startedAt = Date.now();
+    const pending = service.monitor();
+    await jest.advanceTimersByTimeAsync(30_000);
+    const problems = await pending;
+    jest.setSystemTime(startedAt + 60_000);
+    return problems;
+  };
+  const orchestratorGone = { main: pollersAt() };
+  const noRuns = { [SCHEDULER]: null, [MISSED_POSTS]: null };
+
+  it.each([
+    ['was never started', null],
+    ['was terminated', { ...healthyRuns[SCHEDULER], status: 'TERMINATED' }],
+  ])('starts a loop that %s, and only that one', async (_name, run) => {
+    const { service, start } = setup({ runs: { [SCHEDULER]: run } });
+    await minute(service);
+
+    expect(start.mock.calls).toEqual([
+      [
+        'pipelineSchedulerWorkflowV2',
+        { workflowId: SCHEDULER, taskQueue: 'main' },
+      ],
+    ]);
+  });
+
+  it('leaves a loop alone that runs but fails or is stuck', async () => {
+    const { service, start } = setup({
+      runs: {
+        [SCHEDULER]: {
+          ...healthyRuns[SCHEDULER],
+          history: [checkFailed(secondsAgo(10), errorOfType('TypeError'))],
+        },
+        [MISSED_POSTS]: {
+          ...healthyRuns[MISSED_POSTS],
+          history: [checkDone(secondsAgo(3 * 60 * 60))],
+        },
+      },
+    });
+    const problems = await minute(service);
+
+    expect(Object.keys(problems!).sort()).toEqual([
+      'missed-posts',
+      'pipeline-scheduler',
+    ]);
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it('does not start loops that are turned off', async () => {
+    delete process.env.RUN_CRON;
+    const { service, start } = setup({ runs: noRuns });
+
+    expect(await minute(service)).toEqual({});
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it('does not start a loop while the orchestrator is gone', async () => {
+    const { service, start } = setup({ queues: orchestratorGone, runs: noRuns });
+    await minute(service);
+
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it('does not start a loop while Temporal is down', async () => {
+    const { service, start, getSystemInfo } = setup({ runs: noRuns });
+    getSystemInfo.mockRejectedValue(new Error(SECRET));
+
+    // one cause, one problem
+    expect(Object.keys((await minute(service))!)).toEqual(['temporal']);
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it('takes a loop that is already running as started', async () => {
+    const { service, start } = setup({ runs: { [SCHEDULER]: null } });
+    start.mockRejectedValue(new Error('Workflow execution already started'));
+    await minute(service);
+
+    expect(console.error).not.toHaveBeenCalled();
+  });
+
+  it('still starts the other loop, and does not throw, when a start fails', async () => {
+    const { service, start } = setup({ runs: noRuns });
+    start.mockRejectedValueOnce(new Error(SECRET));
+
+    await expect(minute(service)).resolves.toBeDefined();
+    expect(start).toHaveBeenCalledTimes(2);
+  });
+
+  it('checks the platforms of every workspace', async () => {
+    const { service, getConnectedProviders } = setup();
+    await minute(service);
+
+    expect(getConnectedProviders).toHaveBeenCalledWith(undefined);
+  });
+
+  it('lets only one of several backends run', async () => {
+    const [first, second] = [
+      setup({ runs: { [SCHEDULER]: null } }),
+      setup({ runs: { [SCHEDULER]: null } }),
+    ];
+    const runs = [first.service.monitor(), second.service.monitor()];
+    await jest.advanceTimersByTimeAsync(30_000);
+
+    expect((await Promise.all(runs))[1]).toBeUndefined();
+    expect(first.start).toHaveBeenCalledTimes(1);
+    expect(second.describeTaskQueue).not.toHaveBeenCalled();
+    expect(second.start).not.toHaveBeenCalled();
+  });
+
+  it('keeps when a problem was first seen, across a backend restart', async () => {
+    const options = { queues: orchestratorGone };
+    await minute(setup(options).service);
+    const problems = await minute(setup(options).service);
+
+    expect(problems).toEqual({
+      orchestrator: { firstSeen: '2026-12-29T12:00:00.000Z', okReadings: 0 },
+    });
+  });
+
+  it('clears a problem after 5 ok readings in a row, not before', async () => {
+    const { service, describeTaskQueue } = setup();
+    const read = async (state: 'ok' | 'problem' | 'unknown') => {
+      describeTaskQueue.mockImplementation(async ({ taskQueue }) => {
+        if (taskQueue.name !== 'x' || state === 'ok') {
+          return pollersAt(Date.now());
+        }
+        if (state === 'unknown') {
+          throw new Error(SECRET);
+        }
+        return pollersAt();
+      });
+      return (await minute(service))!['worker:x']?.firstSeen;
+    };
+    const firstSeen = '2026-12-29T12:00:00.000Z';
+
+    expect(await read('problem')).toBe(firstSeen);
+    for (let i = 0; i < 4; i++) {
+      expect(await read('ok')).toBe(firstSeen);
+    }
+    // the problem is back, so the count starts over
+    expect(await read('problem')).toBe(firstSeen);
+    for (let i = 0; i < 4; i++) {
+      expect(await read('ok')).toBe(firstSeen);
+    }
+    // unknown is no recovery
+    expect(await read('unknown')).toBe(firstSeen);
+    expect(await read('ok')).toBeUndefined();
+  });
+
+  it('keeps a platform problem while the database is down', async () => {
+    const { service, getConnectedProviders } = setup({
+      queues: { x: pollersAt() },
+    });
+    await minute(service);
+    getConnectedProviders.mockRejectedValue(new Error(SECRET));
+
+    expect(Object.keys((await minute(service))!)).toEqual([
+      'worker:x',
+      'database',
+    ]);
+  });
+
+  it('forgets a platform nobody has connected anymore', async () => {
+    const { service, getConnectedProviders } = setup({
+      queues: { x: pollersAt() },
+    });
+    await minute(service);
+    getConnectedProviders.mockResolvedValue(['instagram']);
+
+    expect(await minute(service)).toEqual({});
+  });
+
+  it('keeps the problems in memory while Redis is down, and saves them after', async () => {
+    const { service, start } = setup({ runs: { [SCHEDULER]: null } });
+    store.set('system-status:problems', '{}');
+    redisDown();
+    await minute(service);
+    const during = await minute(service);
+    expect(during!.redis.firstSeen).toBe('2026-12-29T12:00:00.000Z');
+    expect(start).toHaveBeenCalledTimes(2);
+
+    redisUp();
+    await minute(service);
+    const saved = JSON.parse(store.get('system-status:problems')!);
+    expect(saved.redis.firstSeen).toBe('2026-12-29T12:00:00.000Z');
+  });
+
+  it('finishes when Redis hangs', async () => {
+    redis.get.mockReset().mockReturnValue(new Promise(() => undefined));
+    redis.set.mockReset().mockReturnValue(new Promise(() => undefined));
+
+    expect(Object.keys((await minute(setup().service))!)).toEqual(['redis']);
+  });
+
+  it('sends nothing to a disconnected Redis, which would replay it later', async () => {
+    redis.status = 'reconnecting';
+
+    expect(Object.keys((await minute(setup().service))!)).toEqual(['redis']);
+    expect(redis.get).not.toHaveBeenCalled();
+    expect(redis.set).not.toHaveBeenCalled();
   });
 });
 

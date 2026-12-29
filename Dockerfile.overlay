@@ -214,6 +214,8 @@ COPY libraries/nestjs-libraries/src/dtos/system-status \
      /app/libraries/nestjs-libraries/src/dtos/system-status
 COPY apps/backend/src/api/routes/system-status.controller.ts \
      /app/apps/backend/src/api/routes/system-status.controller.ts
+COPY apps/backend/src/services/system-status.monitor.ts \
+     /app/apps/backend/src/services/system-status.monitor.ts
 COPY apps/frontend/src/components/settings/system-status.component.tsx \
      /app/apps/frontend/src/components/settings/system-status.component.tsx
 COPY apps/frontend/src/components/settings/cleanup.component.tsx \
