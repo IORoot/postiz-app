@@ -13,10 +13,9 @@ acceptLanguage.languages(languages);
 // This function can be marked `async` if using `await` inside
 export async function proxy(request: NextRequest) {
   const nextUrl = request.nextUrl;
-  const authCookie =
-    request.cookies.get('auth') ||
-    request.headers.get('auth') ||
-    nextUrl.searchParams.get('loggedAuth');
+  // the mobile app's ?loggedAuth= only signs in its /provider/ pages, which
+  // are let through below
+  const authCookie = request.cookies.get('auth') || request.headers.get('auth');
   const lng = request.cookies.has(cookieName)
     ? acceptLanguage.get(request.cookies.get(cookieName).value)
     : acceptLanguage.get(
@@ -59,6 +58,11 @@ export async function proxy(request: NextRequest) {
     nextUrl.pathname.startsWith('/integrations/social/') &&
     nextUrl.href.indexOf('state=login') === -1
   ) {
+    return topResponse;
+  }
+
+  // the page of a connect link (public API), opened by people with no account
+  if (nextUrl.pathname.startsWith('/integrations/connect/')) {
     return topResponse;
   }
 
@@ -125,7 +129,7 @@ export async function proxy(request: NextRequest) {
               domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
             }
           : {}),
-        expires: new Date(Date.now() + 15 * 60 * 1000),
+        expires: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000),
       });
       return redirect;
     }
@@ -139,6 +143,9 @@ export async function proxy(request: NextRequest) {
             org,
           }),
           method: 'POST',
+          // joining doesn't depend on the selected org, and a stale one
+          // would be refused
+          headers: { showorg: '' },
         })
       ).json();
       const redirect = NextResponse.redirect(
@@ -155,7 +162,7 @@ export async function proxy(request: NextRequest) {
                 domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
               }
             : {}),
-          expires: new Date(Date.now() + 15 * 60 * 1000),
+          expires: new Date(Date.now() + 1000 * 60 * 60 * 24 * 365),
         });
       }
       return redirect;

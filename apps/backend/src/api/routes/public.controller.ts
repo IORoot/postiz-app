@@ -16,8 +16,7 @@ import { RealIP } from 'nestjs-real-ip';
 import { UserAgent } from '@gitroom/nestjs-libraries/user/user.agent';
 import { TrackEnum } from '@gitroom/nestjs-libraries/user/track.enum';
 import { Request, Response } from 'express';
-import { makeId } from '@gitroom/nestjs-libraries/services/make.is';
-import { getCookieUrlFromDomain } from '@gitroom/helpers/subdomain/subdomain.management';
+import { applyTrackCookies } from '@gitroom/nestjs-libraries/track/track.cookies';
 import { AgentGraphInsertService } from '@gitroom/nestjs-libraries/agent/agent.graph.insert.service';
 import { SubscriptionService } from '@gitroom/nestjs-libraries/database/prisma/subscriptions/subscription.service';
 import { AuthService } from '@gitroom/helpers/auth/auth.service';
@@ -28,12 +27,14 @@ import { OnlyURL } from '@gitroom/nestjs-libraries/dtos/webhooks/webhooks.dto';
 import { isSafePublicHttpsUrl } from '@gitroom/nestjs-libraries/dtos/webhooks/webhook.url.validator';
 import { ssrfSafeDispatcher } from '@gitroom/nestjs-libraries/dtos/webhooks/ssrf.safe.dispatcher';
 import { CreatePublicCommentDto } from '@gitroom/nestjs-libraries/dtos/comments/add.comment.dto';
+import { UploadFactory } from '@gitroom/nestjs-libraries/upload/upload.factory';
 
 const pump = promisify(pipeline);
 
 @ApiTags('Public')
 @Controller('/public')
 export class PublicController {
+  private storage = UploadFactory.createStorage();
   constructor(
     private _trackService: TrackService,
     private _agentGraphInsertService: AgentGraphInsertService,
@@ -97,43 +98,19 @@ export class PublicController {
     @Body()
     body: { fbclid?: string; tt: TrackEnum; additional: Record<string, any> }
   ) {
-    const uniqueId = req?.cookies?.track || makeId(10);
-    const fbclid = req?.cookies?.fbclid || body.fbclid;
-    await this._trackService.track(
-      uniqueId,
-      ip,
-      userAgent,
-      body.tt,
-      body.additional,
-      fbclid
-    );
-    if (!req.cookies.track) {
-      res.cookie('track', uniqueId, {
-        domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
-        ...(!process.env.NOT_SECURED
-          ? {
-              secure: true,
-              httpOnly: true,
-            }
-          : {}),
-        sameSite: 'none',
-        expires: new Date(Date.now() + 1000 * 60 * 60 * 24 * 365),
-      });
-    }
-
-    if (body.fbclid && !req.cookies.fbclid) {
-      res.cookie('fbclid', body.fbclid, {
-        domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
-        ...(!process.env.NOT_SECURED
-          ? {
-              secure: true,
-              httpOnly: true,
-            }
-          : {}),
-        sameSite: 'none',
-        expires: new Date(Date.now() + 1000 * 60 * 60 * 24 * 365),
-      });
-    }
+    const { uniqueId, fbc, fbp } = applyTrackCookies(req, res, body.fbclid);
+    this._trackService
+      .track(
+        uniqueId,
+        ip,
+        userAgent,
+        body.tt,
+        body.additional,
+        fbc,
+        undefined,
+        fbp
+      )
+      .catch((err) => {});
 
     res.status(200).json({
       track: uniqueId,
@@ -186,6 +163,12 @@ export class PublicController {
       return res.status(400).send('Invalid video URL');
     }
 
+    // Only the videos of this server's storage (the media settings read their
+    // frames through here), any other URL would make it an open proxy
+    if (!this.storage.isStoredUrl(url)) {
+      return res.status(400).send('Invalid video URL');
+    }
+
     const ac = new AbortController();
     const onClose = () => ac.abort();
     req.on('aborted', onClose);
@@ -205,6 +188,7 @@ export class PublicController {
       r = await fetch(currentUrl, {
         signal: ac.signal,
         redirect: 'manual',
+        headers: { 'accept-encoding': 'identity' },
         // @ts-ignore — undici option, not in lib.dom fetch types
         dispatcher: ssrfSafeDispatcher,
       });
@@ -238,14 +222,21 @@ export class PublicController {
       throw new Error(`Upstream error: ${r.statusText}`);
     }
 
-    const type = r.headers.get('content-type') ?? 'application/octet-stream';
-    res.setHeader('Content-Type', type);
+    // The URL is anyone's, so its server's content type can't be trusted: an
+    // HTML answer would run as a page of this origin, with the visitor's
+    // cookies. Only ever an mp4, never sniffed, never a document
+    res.setHeader('Content-Type', 'video/mp4');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
 
     const contentRange = r.headers.get('content-range');
     if (contentRange) res.setHeader('Content-Range', contentRange);
 
+    const encoding = r.headers.get('content-encoding');
     const len = r.headers.get('content-length');
-    if (len) res.setHeader('Content-Length', len);
+    if (len && (!encoding || encoding.toLowerCase() === 'identity')) {
+      res.setHeader('Content-Length', len);
+    }
 
     const acceptRanges = r.headers.get('accept-ranges') ?? 'bytes';
     res.setHeader('Accept-Ranges', acceptRanges);

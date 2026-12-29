@@ -81,10 +81,14 @@ Clips must not overlap. Write the title and the post in this language, whatever 
     const generate = (
       await openai.images.generate({
         prompt,
-        model: 'chatgpt-image-latest',
+        model: 'gpt-image-2.6-sunburst',
         size: isVertical ? '1024x1536' : '1024x1024',
       })
     ).data[0];
+
+    if (!generate?.b64_json) {
+      throw new Error('Image generation returned no image data');
+    }
 
     return generate.b64_json;
   }

@@ -13,10 +13,12 @@ import { OAuth2Client } from 'google-auth-library/build/src/auth/oauth2client';
 import { YoutubeSettingsDto } from '@gitroom/nestjs-libraries/dtos/posts/providers-settings/youtube.settings.dto';
 import {
   BadBody,
+  NotEnoughScopes,
   PublishedWithError,
   RefreshToken,
   SocialAbstract,
   ValidityMedia,
+  rangeReadFailure,
   stripQuery,
 } from '@gitroom/nestjs-libraries/integrations/social.abstract';
 import * as process from 'node:process';
@@ -25,6 +27,7 @@ import { createReadStream, statSync } from 'fs';
 import { getSsrfSafeDispatcher } from '@gitroom/nestjs-libraries/dtos/webhooks/ssrf.safe.dispatcher';
 import { setHeartbeatDetails } from '@gitroom/nestjs-libraries/temporal/temporal.heartbeat';
 import { Rules } from '@gitroom/nestjs-libraries/chat/rules.description.decorator';
+import { DashboardFunction } from '@gitroom/nestjs-libraries/integrations/dashboard.function.decorator';
 
 const clientAndYoutube = () => {
   const client = new google.auth.OAuth2({
@@ -196,6 +199,14 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       };
     }
 
+    if (body.includes('defaultVideoInsertPerDayPerProject')) {
+      return {
+        type: 'bad-body',
+        value:
+          "YouTube's daily upload quota is exhausted for today, please reschedule this post for a later time.",
+      };
+    }
+
     if (body.includes('rateLimitExceeded')) {
       return {
         type: 'bad-body',
@@ -344,6 +355,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     };
   }
 
+  @DashboardFunction()
   async pages(accessToken: string) {
     const { client, youtube } = clientAndYoutube();
     client.setCredentials({ access_token: accessToken });
@@ -357,6 +369,11 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       });
 
       const channels = response.data.items || [];
+      if (!channels.length) {
+        throw new NotEnoughScopes(
+          'This Google account has no YouTube channel, please create one or connect the Google account that owns your channel'
+        );
+      }
 
       return channels.map((channel) => ({
         id: channel.id!,
@@ -371,7 +388,18 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       }));
     } catch (error) {
       console.error('Failed to fetch YouTube channels:', error);
-      return [];
+      const body = JSON.stringify((error as any)?.response?.data || {});
+      if (body.includes('youtubeSignupRequired')) {
+        throw new NotEnoughScopes(
+          'This Google account has no YouTube channel, please create one or connect the Google account that owns your channel'
+        );
+      }
+      if (body.includes('authenticatedUserAccountSuspended')) {
+        throw new NotEnoughScopes(
+          'YouTube reports the account of this channel as suspended, please check its status in YouTube Studio and try again once it is resolved'
+        );
+      }
+      throw error;
     }
   }
 
@@ -413,8 +441,8 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     const { client, youtube } = clientAndYoutube();
     client.setCredentials({ access_token: accessToken });
 
-    // don't go through pages() here, it swallows the real Google error and an
-    // empty list would be reported as a missing channel
+    // don't go through pages() here, it reports an empty list as an account
+    // without a channel
     const { data } = await youtube(client).channels.list({
       part: ['id'],
       mine: true,
@@ -448,6 +476,10 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
   // Keep each upload batch well below the 10-minute activity timeout, the
   // workflow calls finalizePost again for the remaining bytes.
   private static readonly YOUTUBE_UPLOAD_BATCH_MS = 4 * 60 * 1000;
+  // YouTube only applies a custom thumbnail to a Short once the video finished
+  // processing. Past this wait the thumbnail is set anyway, like before, so a
+  // slow (long) video never holds its post back for more.
+  private static readonly YOUTUBE_PROCESSING_WAIT_MS = 10 * 60 * 1000;
 
   // Resolves the total byte size of the media without loading it into memory:
   // a HEAD request for remote URLs, statSync for local files.
@@ -500,9 +532,10 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       // A store that ignores Range (200 with the full file) or answers with an
       // error page would corrupt the upload at this offset.
       if (response.status !== 206) {
+        await response.body?.cancel().catch(() => {});
         throw new BadBody(
           this.identifier,
-          '{}',
+          rangeReadFailure(response),
           '{}',
           'The media storage did not return the requested byte range, please try again'
         );
@@ -576,6 +609,59 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     );
   }
 
+  // The uploaded video exists, only its thumbnail is left: YouTube ignores a
+  // custom thumbnail set on a Short before processing finished, so stay
+  // pending until processingDetails says it is done (or the wait runs out).
+  private async youtubeProcessingStatus(
+    accessToken: string,
+    pendingData: {
+      videoId?: string;
+      processingSince?: number;
+    }
+  ): Promise<PendingCheckResponse> {
+    const next = {
+      ...pendingData,
+      processingSince: pendingData.processingSince || Date.now(),
+    };
+
+    if (
+      Date.now() - next.processingSince >=
+      YoutubeProvider.YOUTUBE_PROCESSING_WAIT_MS
+    ) {
+      return { status: 'ready', pendingData: next };
+    }
+
+    try {
+      const { items } = await (
+        await this.fetch(
+          `https://www.googleapis.com/youtube/v3/videos?part=processingDetails&id=${next.videoId}`,
+          {
+            headers: { Authorization: `Bearer ${accessToken}` },
+          }
+        )
+      ).json();
+
+      // not listed yet right after the upload, check again later
+      if (!items?.length) {
+        return { status: 'pending', pendingData: next };
+      }
+
+      // succeeded, failed or terminated: waiting more changes nothing
+      if (items[0].processingDetails?.processingStatus !== 'processing') {
+        return { status: 'ready', pendingData: next };
+      }
+    } catch (err) {
+      if (err instanceof RefreshToken) {
+        throw err;
+      }
+
+      // the video is already live, never fail the post over this read: check
+      // again later, the wait above bounds it
+    }
+
+    return { status: 'pending', pendingData: next };
+  }
+
   async postPending(
     id: string,
     accessToken: string,
@@ -638,7 +724,10 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
           videoSize,
           path,
           uploadedBytes: 0,
-          thumbnail: settings?.thumbnail?.path || '',
+          // the YouTube setting wins, so posts that set both keep publishing
+          // with the one they always had
+          thumbnail:
+            settings?.thumbnail?.path || firstPost?.media?.[0]?.thumbnail || '',
           postDbId: firstPost.id,
         },
       },
@@ -655,9 +744,15 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       thumbnail: string;
       videoId?: string;
       postDbId?: string;
+      processingSince?: number;
     },
     integration: Integration
   ): Promise<PendingCheckResponse> {
+    // the upload is done, only the thumbnail is waiting for processing
+    if (pendingData.videoId) {
+      return this.youtubeProcessingStatus(accessToken, pendingData);
+    }
+
     let probe: { videoId: string } | { uploadedBytes: number };
     try {
       probe = await this.probeUploadSession(
@@ -677,10 +772,10 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
     // the upload completed: the video exists, only the thumbnail may be left
     if ('videoId' in probe) {
       if (pendingData.thumbnail) {
-        return {
-          status: 'ready',
-          pendingData: { ...pendingData, videoId: probe.videoId },
-        };
+        return this.youtubeProcessingStatus(accessToken, {
+          ...pendingData,
+          videoId: probe.videoId,
+        });
       }
 
       return {
@@ -707,6 +802,7 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       thumbnail: string;
       videoId?: string;
       postDbId?: string;
+      processingSince?: number;
     },
     integration: Integration
   ): Promise<PendingCheckResponse> {
@@ -817,6 +913,15 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       } else {
         videoId = probe.videoId;
       }
+
+      // the video was just created and is still processing: the status check
+      // waits for it before the thumbnail is set
+      if (pendingData.thumbnail) {
+        return {
+          status: 'pending',
+          pendingData: { ...pendingData, videoId },
+        };
+      }
     }
 
     const releaseURL = `https://www.youtube.com/watch?v=${videoId}`;
@@ -827,20 +932,33 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       const youtubeClient = youtube(client);
 
       try {
-        await this.runInConcurrent(async () =>
-          youtubeClient.thumbnails.set({
-            videoId,
-            media: {
-              body: (
-                await this.getSsrfSafeAxios()({
-                  url: pendingData.thumbnail,
-                  method: 'GET',
-                  responseType: 'stream',
-                })
-              ).data,
-            },
-          })
-        );
+        await this.runInConcurrent(async () => {
+          try {
+            return await youtubeClient.thumbnails.set({
+              videoId,
+              media: {
+                body: (
+                  await this.getSsrfSafeAxios()({
+                    url: pendingData.thumbnail,
+                    method: 'GET',
+                    responseType: 'stream',
+                  })
+                ).data,
+              },
+            });
+          } catch (err: any) {
+            const data = err?.response?.data;
+            console.error(
+              'YouTube thumbnail set failed:',
+              videoId,
+              err?.response?.status,
+              typeof data?.pipe === 'function'
+                ? err?.message
+                : JSON.stringify(data || err?.message || {})
+            );
+            throw err;
+          }
+        });
       } catch (err) {
         // the video is already live: a rejected thumbnail must not lose its id
         // and URL (a token problem is left to the refresh + retry path, the
@@ -893,10 +1011,12 @@ export class YoutubeProvider extends SocialAbstract implements SocialProvider {
       // Cap below the 10-minute activity timeout of the old workflows using
       // this method, leaving room for one more full upload batch: failing here
       // is safe (no video exists until the upload completes and the abandoned
-      // session just expires), timing the activity out is not.
+      // session just expires), timing the activity out is not. Once the video
+      // exists only the quick thumbnail call is left, never fail it here.
       if (
+        !pendingData.videoId &&
         Date.now() - started >
-        8 * 60 * 1000 - YoutubeProvider.YOUTUBE_UPLOAD_BATCH_MS
+          8 * 60 * 1000 - YoutubeProvider.YOUTUBE_UPLOAD_BATCH_MS
       ) {
         throw new BadBody(
           this.identifier,

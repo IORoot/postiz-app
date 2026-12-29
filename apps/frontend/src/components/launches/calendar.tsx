@@ -42,8 +42,12 @@ import { timer } from '@gitroom/helpers/utils/timer';
 import { useUser } from '@gitroom/frontend/components/layout/user.context';
 import isSameOrAfter from 'dayjs/plugin/isSameOrAfter';
 import isSameOrBefore from 'dayjs/plugin/isSameOrBefore';
-import { groupBy, sortBy } from 'lodash';
+import { groupBy, sortBy, uniqBy } from 'lodash';
 import SafeImage from '@gitroom/react/helpers/safe.image';
+import {
+  isBrandMark,
+  PlatformIcon,
+} from '@gitroom/frontend/components/ui/platform.icon.component';
 import { extend } from 'dayjs';
 import { isUSCitizen } from './helpers/isuscitizen.utils';
 import { StatisticsModal } from '@gitroom/frontend/components/launches/statistics';
@@ -57,7 +61,10 @@ import { deleteDialog } from '@gitroom/react/helpers/delete.dialog';
 import { useVariables } from '@gitroom/react/helpers/variable.context';
 import copy from 'copy-to-clipboard';
 import { stripHtmlValidation } from '@gitroom/helpers/utils/strip.html.validation';
-import { newDayjs } from '@gitroom/frontend/components/layout/set.timezone';
+import {
+  fromUtc,
+  newDayjs,
+} from '@gitroom/frontend/components/layout/set.timezone';
 import { Button } from '@gitroom/react/form/button';
 import { ChevronUpIcon } from '@gitroom/frontend/components/ui/icons';
 import { Checkbox } from '@gitroom/react/form/checkbox';
@@ -220,9 +227,7 @@ const usePostActions = (onMutate?: () => void) => {
       const date = !isDuplicate
         ? null
         : (await (await fetch('/posts/find-slot')).json()).date;
-      const publishDate = dayjs
-        .utc(date || data.posts[0].publishDate)
-        .local();
+      const publishDate = fromUtc(date || data.posts[0].publishDate);
       const ExistingData = !isDuplicate
         ? ExistingDataContextProvider
         : Fragment;
@@ -421,6 +426,12 @@ const usePostActions = (onMutate?: () => void) => {
   return { editPost, deletePost, copyDebugJson, openStatistics, openMissingRelease, openPost };
 };
 
+// A day view slot is a minute of the user's day, on the day in view
+const slotDate = (startDate: string, time: number) =>
+  newDayjs(startDate)
+    .hour(Math.floor(time / 60))
+    .minute(time % 60);
+
 // One day view slot. Memoized, so the now line's minute tick doesn't re-render the slots
 const DaySlotColumn: FC<{ option: any[]; startDate: string }> = memo(
   ({ option, startDate }) => {
@@ -429,16 +440,13 @@ const DaySlotColumn: FC<{ option: any[]; startDate: string }> = memo(
       <CalendarContext.Provider
         value={{
           ...calendar,
-          integrations: option.flatMap((p) => p.integration),
+          integrations: uniqBy(
+            option.flatMap((p) => p.integration),
+            (p) => p.id
+          ),
         }}
       >
-        <CalendarColumn
-          getDate={dayjs
-            .utc(startDate)
-            .startOf('day')
-            .add(option[0].time, 'minute')
-            .local()}
-        />
+        <CalendarColumn getDate={slotDate(startDate, option[0].time)} />
       </CalendarContext.Provider>
     );
   }
@@ -446,23 +454,36 @@ const DaySlotColumn: FC<{ option: any[]; startDate: string }> = memo(
 
 export const DayView = () => {
   const calendar = useCalendar();
-  const { integrations, posts, startDate } = calendar;
+  const { integrations, posts, postDates, startDate } = calendar;
 
   // Set dayjs locale based on current language
   const currentLanguage = i18next.resolvedLanguage || 'en';
   dayjs.locale(currentLanguage);
 
   const options = useMemo(() => {
-    const createdPosts = posts.map((post) => ({
-      integration: [integrations.find((i) => i.id === post.integration.id)!],
-      image: post?.integration?.picture || '',
-      identifier: post?.integration?.providerIdentifier || '',
-      id: post?.integration?.id || '',
-      name: post?.integration?.name || '',
-      time: dayjs
-        .utc(post.publishDate)
-        .diff(dayjs.utc(post.publishDate).startOf('day'), 'minute'),
-    }));
+    const day = newDayjs(startDate);
+    // a recurring post comes with all its occurrences, only this day's make slots
+    const createdPosts = posts
+      .filter(
+        (post) =>
+          postDates.get(post).format('YYYY-MM-DD') === day.format('YYYY-MM-DD')
+      )
+      .map((post) => {
+        const date = postDates.get(post);
+        return {
+          integration: integrations.filter(
+            (i) => i.id === post.integration.id
+          ),
+          image: post?.integration?.picture || '',
+          identifier: post?.integration?.providerIdentifier || '',
+          id: post?.integration?.id || '',
+          name: post?.integration?.name || '',
+          time: date.hour() * 60 + date.minute(),
+        };
+      });
+    // posting times are minutes of the UTC day, moved to the clock of the day
+    // in view (on a DST change day, the ones before the change are an hour off)
+    const offset = day.hour(12).utcOffset();
     return sortBy(
       Object.values(
         groupBy(
@@ -475,7 +496,7 @@ export const DayView = () => {
                 name: p?.name,
                 id: p?.id,
                 image: p?.picture,
-                time: t?.time,
+                time: (((t?.time + offset) % 1440) + 1440) % 1440,
               }))
             ),
           ],
@@ -484,27 +505,17 @@ export const DayView = () => {
       ),
       (p) => p[0].time
     );
-  }, [integrations, posts]);
+  }, [integrations, posts, postDates, startDate]);
 
-  // the now line goes right before the first upcoming slot
+  // the now line goes right before the first upcoming slot, only on today
   const now = useNow();
   const nowIndex = useMemo(() => {
-    const upcoming = options.findIndex((option) =>
-      dayjs
-        .utc(startDate)
-        .startOf('day')
-        .add(option[0].time, 'minute')
-        .isAfter(now)
-    );
-    // now is between two slots of this page (the slots follow the UTC day,
-    // so outside UTC it can be the page next to today)
-    if (upcoming > 0) {
-      return upcoming;
-    }
-    // before the first or after the last slot, only shown on today
     if (!options.length || !newDayjs(startDate).isSame(now, 'day')) {
       return -1;
     }
+    const upcoming = options.findIndex((option) =>
+      slotDate(startDate, option[0].time).isAfter(now)
+    );
     return upcoming === -1 ? options.length : upcoming;
   }, [options, startDate, now]);
 
@@ -521,12 +532,9 @@ export const DayView = () => {
               />
             )}
             <div className="text-center text-[14px] min-h-[21px] shrink-0">
-              {newDayjs()
-                .utc()
-                .startOf('day')
-                .add(option[0].time, 'minute')
-                .local()
-                .format(isUSCitizen() ? 'hh:mm A' : 'LT')}
+              {slotDate(startDate, option[0].time).format(
+                isUSCitizen() ? 'hh:mm A' : 'LT'
+              )}
             </div>
             <div
               key={option[0].time}
@@ -639,9 +647,8 @@ export const MonthView = () => {
   const calendarDays = useMemo(() => {
     const monthStart = newDayjs(startDate);
     const currentMonth = monthStart.month();
-    const currentYear = monthStart.year();
 
-    const startOfMonth = newDayjs(new Date(currentYear, currentMonth, 1));
+    const startOfMonth = monthStart.startOf('month');
 
     // Calculate the day offset for Monday (isoWeekday() returns 1 for Monday)
     const startDayOfWeek = startOfMonth.isoWeekday(); // 1 for Monday, 7 for Sunday
@@ -729,7 +736,7 @@ export const ListView = () => {
   const groupedPosts = useMemo(() => {
     const groups: { [key: string]: any[] } = {};
     listPosts.forEach((post) => {
-      const dateKey = newDayjs(post.publishDate).local().format('YYYY-MM-DD');
+      const dateKey = fromUtc(post.publishDate).format('YYYY-MM-DD');
       if (!groups[dateKey]) {
         groups[dateKey] = [];
       }
@@ -827,7 +834,7 @@ export const ListView = () => {
                     key={post.id}
                     display="day"
                     isBeforeNow={false}
-                    date={newDayjs(post.publishDate)}
+                    date={fromUtc(post.publishDate)}
                     state={post.state}
                     statistics={openStatistics(post.id)}
                     missingRelease={openMissingRelease(post.id)}
@@ -882,6 +889,7 @@ export const CalendarColumn: FC<{
   const {
     integrations,
     posts,
+    postDates,
     changeDate,
     display,
     reloadCalendarView,
@@ -896,19 +904,20 @@ export const CalendarColumn: FC<{
   // Use shared post actions hook
   const { editPost, deletePost, copyDebugJson, openStatistics, openMissingRelease, openPost } = usePostActions();
   const postList = useMemo(() => {
-    return posts.filter((post) => {
-      const pList = dayjs.utc(post.publishDate).local();
-      const check =
-        display === 'day'
-          ? pList.format('YYYY-MM-DD HH:mm') ===
-            getDate.format('YYYY-MM-DD HH:mm')
-          : display === 'week'
-          ? pList.isSameOrAfter(getDate.startOf('hour')) &&
-            pList.isBefore(getDate.endOf('hour'))
-          : pList.format('DD/MM/YYYY') === getDate.format('DD/MM/YYYY');
-      return check;
-    });
-  }, [posts, display, getDate]);
+    if (display === 'week') {
+      const start = getDate.startOf('hour').valueOf();
+      const end = getDate.endOf('hour').valueOf();
+      return posts.filter((post) => {
+        const time = postDates.get(post).valueOf();
+        return time >= start && time < end;
+      });
+    }
+    const format = display === 'day' ? 'YYYY-MM-DD HH:mm' : 'DD/MM/YYYY';
+    const cell = getDate.format(format);
+    return posts.filter(
+      (post) => postDates.get(post).format(format) === cell
+    );
+  }, [posts, postDates, display, getDate]);
   const [showAll, setShowAll] = useState(false);
   const showAllFunc = useCallback(() => {
     setShowAll(true);
@@ -1031,9 +1040,6 @@ export const CalendarColumn: FC<{
         body: JSON.stringify({
           date: getDate.utc().format('YYYY-MM-DDTHH:mm:ss'),
           action,
-          // published posts always confirm via the modal before reaching here;
-          // for QUEUE posts the flag is a no-op on the server
-          ...(action === 'schedule' ? { republish: true } : {}),
         }),
       });
       if (status !== 500) {
@@ -1264,12 +1270,18 @@ export const CalendarColumn: FC<{
               )}
               {display === 'day' && (
                 <div
-                  className={`w-full h-full rounded-[10px] py-[10px] flex-wrap hover:border hover:border-seventh flex justify-center items-center gap-[20px] mobile:gap-[12px] opacity-30 grayscale hover:grayscale-0 hover:opacity-100`}
+                  className={`group/day w-full h-full rounded-[10px] py-[10px] flex-wrap hover:border hover:border-seventh flex justify-center items-center gap-[20px] mobile:gap-[12px]`}
                 >
+                  {/* the channels are faded until the slot is hovered, a brand
+                      mark can't be: it only shows with the hover (see isBrandMark) */}
                   {integrations.map((selectedIntegrations) => (
                     <div
-                      className="relative"
-                      key={selectedIntegrations.identifier}
+                      className={clsx(
+                        'relative',
+                        !isBrandMark(selectedIntegrations.identifier) &&
+                          'opacity-30 grayscale group-hover/day:grayscale-0 group-hover/day:opacity-100'
+                      )}
+                      key={selectedIntegrations.id}
                     >
                       <div
                         className={clsx(
@@ -1280,26 +1292,22 @@ export const CalendarColumn: FC<{
                           src={
                             selectedIntegrations.picture || '/no-picture.jpg'
                           }
-                          className="rounded-[8px]"
+                          className={clsx(
+                            'rounded-[8px]',
+                            isBrandMark(selectedIntegrations.identifier) &&
+                              'opacity-30 grayscale group-hover/day:grayscale-0 group-hover/day:opacity-100'
+                          )}
                           alt={selectedIntegrations.identifier}
                           width={32}
                           height={32}
                         />
-                        {selectedIntegrations.identifier === 'youtube' ? (
-                          <img
-                            src="/icons/platforms/youtube.svg"
-                            className="absolute z-10 -bottom-[5px] -end-[5px]"
-                            width={20}
-                          />
-                        ) : (
-                          <SafeImage
-                            src={`/icons/platforms/${selectedIntegrations.identifier}.png`}
-                            className="rounded-[8px] absolute z-10 -bottom-[5px] -end-[5px] border border-fifth"
-                            alt={selectedIntegrations.identifier}
-                            width={20}
-                            height={20}
-                          />
-                        )}
+                        <PlatformIcon
+                          identifier={selectedIntegrations.identifier}
+                          size={20}
+                          className="absolute z-10 -bottom-[5px] -end-[5px]"
+                          iconClassName="rounded-[8px] border border-fifth"
+                          markClassName="bg-newBgColorInner hidden group-hover/day:flex"
+                        />
                       </div>
                     </div>
                   ))}
@@ -1357,6 +1365,7 @@ const CalendarItem: FC<{
   } = props;
   const { disableXAnalytics } = useVariables();
   const user = useUser();
+  const brandMark = isBrandMark(post.integration?.providerIdentifier);
   const showCreationMethodBadge =
     user?.impersonate &&
     post.creationMethod &&
@@ -1400,7 +1409,7 @@ const CalendarItem: FC<{
       {outcome === 'ERROR' && (
         <div
           className={clsx(
-            'absolute -top-[6px] -start-[6px] z-20 w-[18px] h-[18px] rounded-full bg-red-500 flex items-center justify-center text-white text-[11px] font-bold cursor-pointer',
+            'absolute -top-[6px] -start-[6px] z-[16] w-[18px] h-[18px] rounded-full bg-red-500 flex items-center justify-center text-white text-[11px] font-bold cursor-pointer',
             display === 'month' && 'mobile:hidden'
           )}
           data-tooltip-id="tooltip"
@@ -1413,7 +1422,7 @@ const CalendarItem: FC<{
       {outcome === 'PUBLISHED' && (
         <div
           className={clsx(
-            'absolute -top-[6px] -start-[6px] z-20 w-[18px] h-[18px] rounded-full bg-green-500 flex items-center justify-center text-white text-[11px] font-bold',
+            'absolute -top-[6px] -start-[6px] z-[16] w-[18px] h-[18px] rounded-full bg-green-500 flex items-center justify-center text-white text-[11px] font-bold',
             display === 'month' && 'mobile:hidden'
           )}
         >
@@ -1469,7 +1478,7 @@ const CalendarItem: FC<{
               <OpenPost />
             </div>
           )}{' '}
-        {((post.integration.providerIdentifier === 'x' && disableXAnalytics) || !post.releaseId) ? (
+        {((post.integration.providerIdentifier === 'x' && disableXAnalytics) || !post.releaseId || (state !== 'PUBLISHED' && state !== 'ERROR')) ? (
           <></>
         ) : post.releaseId === 'missing' && missingRelease ? (
           <div
@@ -1529,7 +1538,7 @@ const CalendarItem: FC<{
           'relative',
           display === 'month' &&
             'mobile:p-[4px] mobile:rounded-[10px] mobile:justify-center',
-          isBeforeNow && '!grayscale'
+          isBeforeNow && !brandMark && '!grayscale'
         )}
       >
         {selectable && (
@@ -1540,9 +1549,22 @@ const CalendarItem: FC<{
             <Checkbox disableForm checked={!!selected} onChange={toggleSelect} />
           </div>
         )}
-        <div className={clsx('relative min-w-[20px]')}>
+        {/* a past post is grayed out as a whole, a brand mark can't be: its
+            avatar, text and time are instead (see isBrandMark). It is also
+            bigger than this avatar, so it sits under it and not on it (above
+            the now line, z-[15]), and the avatar-only cards of the phone month
+            view go without it */}
+        <div
+          className={clsx(
+            'relative min-w-[20px]',
+            brandMark && 'flex flex-col items-start gap-[3px] shrink-0'
+          )}
+        >
           <img
-            className="w-[20px] h-[20px] rounded-[8px]"
+            className={clsx(
+              'w-[20px] h-[20px] rounded-[8px]',
+              isBeforeNow && brandMark && '!grayscale'
+            )}
             src={
               post.integration.picture ||
               props.integrations.find((item) => item.id === post.integration.id)
@@ -1550,15 +1572,25 @@ const CalendarItem: FC<{
               '/no-picture.jpg'
             }
           />
-          <img
-            className="w-[12px] h-[12px] rounded-[8px] absolute z-10 top-[10px] end-0 border border-fifth"
-            src={`/icons/platforms/${post.integration?.providerIdentifier}.png`}
+          <PlatformIcon
+            identifier={post.integration?.providerIdentifier}
+            size={12}
+            inactive={isBeforeNow}
+            className={clsx(
+              brandMark ? 'relative z-[16]' : 'absolute z-10 top-[10px] end-0'
+            )}
+            iconClassName="w-[12px] h-[12px] rounded-[8px] border border-fifth"
+            markClassName={clsx(
+              'bg-newColColor',
+              display === 'month' && 'mobile:hidden'
+            )}
           />
         </div>
         <div
           className={clsx(
             'w-full flex-1 flex flex-col min-h-[40px]',
-            display === 'month' && 'mobile:hidden'
+            display === 'month' && 'mobile:hidden',
+            isBeforeNow && brandMark && '!grayscale'
           )}
         >
           <div className="text-start">
@@ -1574,8 +1606,13 @@ const CalendarItem: FC<{
             </div>
         </div>
         {showTime && (
-          <div className="text-textColor/50 text-[12px] whitespace-nowrap flex items-center">
-            {newDayjs(post.publishDate).local().format(isUSCitizen() ? 'hh:mm A' : 'HH:mm')}
+          <div
+            className={clsx(
+              'text-textColor/50 text-[12px] whitespace-nowrap flex items-center',
+              isBeforeNow && brandMark && '!grayscale'
+            )}
+          >
+            {fromUtc(post.publishDate).format(isUSCitizen() ? 'hh:mm A' : 'HH:mm')}
           </div>
         )}
       </div>

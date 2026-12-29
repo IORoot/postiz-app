@@ -67,6 +67,17 @@ async function start() {
     })
   );
 
+  // CopilotKit only looks for "application/json" anywhere in the content
+  // type, so text/plain;application/json would reach the agent from any site
+  // as a simple request: the visitor's cookie, no CORS preflight. A real JSON
+  // content type makes the browser ask CORS first
+  app.use('/copilot/{*splat}', (req: any, res: any, next: any) => {
+    if (req.method === 'POST' && !req.is('application/json')) {
+      return res.status(415).json({ message: 'Expected application/json' });
+    }
+    next();
+  });
+
   app.use(['/copilot/{*splat}', '/posts'], (req: any, res: any, next: any) => {
     json({ limit: '50mb' })(req, res, next);
   });
@@ -83,6 +94,14 @@ async function start() {
 
   try {
     await app.listen(port);
+
+    // Keep idle connections open longer than the load balancer does (AWS ALB
+    // idle timeout is 900s). Node's default of 5s lets the backend close a
+    // connection the ALB is about to reuse, which the ALB returns as a 502.
+    const server = app.getHttpServer();
+    server.keepAliveTimeout = 905_000;
+    server.headersTimeout = 906_000;
+
     console.log('Backend started successfully on port ' + port);
 
     checkConfiguration(); // Do this last, so that users will see obvious issues at the end of the startup log without having to scroll up.

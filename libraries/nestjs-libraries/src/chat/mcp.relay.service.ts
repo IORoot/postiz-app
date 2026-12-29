@@ -15,6 +15,7 @@ import { ssrfSafeDispatcher } from '@gitroom/nestjs-libraries/dtos/webhooks/ssrf
 import { isSafePublicHttpsUrl } from '@gitroom/nestjs-libraries/dtos/webhooks/webhook.url.validator';
 import { OAuthService } from '@gitroom/nestjs-libraries/database/prisma/oauth/oauth.service';
 import { LoadToolsService } from '@gitroom/nestjs-libraries/chat/load.tools.service';
+import { getCookieUrlFromDomain } from '@gitroom/helpers/subdomain/subdomain.management';
 
 export interface SelfHostedInstance {
   mcpUrl: string;
@@ -108,6 +109,17 @@ export class McpRelayService {
       );
     }
 
+    // Our own domain is not a self-hosted instance, the relay would only call us
+    if (
+      getCookieUrlFromDomain(url.origin) ===
+      getCookieUrlFromDomain(process.env.FRONTEND_URL!)
+    ) {
+      throw new HttpException(
+        'This is the address of Postiz Cloud, not of a self-hosted instance. Go back and connect with your Postiz account',
+        HttpStatus.BAD_REQUEST
+      );
+    }
+
     // The MCP URL from Settings > Agents carries the API key:
     // <backend>/mcp/<key>
     const fromSettings = url.pathname.match(/^(.*?)\/mcp\/([^/]+)\/?$/);
@@ -170,7 +182,8 @@ export class McpRelayService {
 
       // Every tool any install has must run on the instance, an older one
       // would answer some calls with errors (tools of optional features, like
-      // clipping, depend on the instance setup, not its version)
+      // clipping, depend on the instance setup, not its version, and the
+      // optionalOnSelfHosted ones only ask an older instance to update)
       const missing = this._loadToolsService
         .coreToolNames()
         .filter((name) => !tools.includes(name));
@@ -185,7 +198,7 @@ export class McpRelayService {
     }
 
     throw new HttpException(
-      `Could not find a Postiz MCP server at ${url.origin}. Paste the MCP URL from Settings > Agents (Developers or Public API on older versions) of your instance, and make sure it runs Postiz v2.19.0 or newer`,
+      `Could not find a Postiz MCP server at ${url.origin}. Paste the MCP URL from Settings > Agents / Dev (Agents, Developers or Public API on older versions) of your instance, and make sure it runs Postiz v2.19.0 or newer`,
       HttpStatus.BAD_REQUEST
     );
   }
