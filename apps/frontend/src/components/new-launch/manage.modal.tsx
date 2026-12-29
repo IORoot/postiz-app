@@ -43,7 +43,10 @@ import { useToaster } from '@gitroom/react/toaster/toaster';
 import { deleteDialog } from '@gitroom/react/helpers/delete.dialog';
 import { useFetch } from '@gitroom/helpers/utils/custom.fetch';
 import { makeId } from '@gitroom/nestjs-libraries/services/make.is';
-import { useModals } from '@gitroom/frontend/components/layout/new-modal';
+import {
+  asksBeforeClosing,
+  useModals,
+} from '@gitroom/frontend/components/layout/new-modal';
 import { capitalize, sortBy } from 'lodash';
 import { SelectCustomer } from '@gitroom/frontend/components/launches/select.customer';
 import { CopilotPopup } from '@copilotkit/react-ui';
@@ -314,13 +317,14 @@ export const ManageModal: FC<AddEditModalProps> = (props) => {
     }
 
     if (
-      await deleteDialog(
+      !asksBeforeClosing() ||
+      (await deleteDialog(
         t(
           'are_you_sure_you_want_to_close_this_modal_all_data_will_be_lost',
           'Are you sure you want to close this modal? (all data will be lost)'
         ),
         t('yes_close_it', 'Yes, close it!')
-      )
+      ))
     ) {
       if (customClose) {
         customClose();
