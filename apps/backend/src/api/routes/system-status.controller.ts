@@ -6,7 +6,8 @@ import {
   Post,
 } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
-import { Organization } from '@prisma/client';
+import { Organization, User } from '@prisma/client';
+import { GetUserFromRequest } from '@gitroom/nestjs-libraries/user/user.from.request';
 import { GetOrgFromRequest } from '@gitroom/nestjs-libraries/user/org.from.request';
 import { SystemStatusService } from '@gitroom/nestjs-libraries/database/prisma/system-status/system-status.service';
 import { RestartLoopDto } from '@gitroom/nestjs-libraries/dtos/system-status/system-status.dto';
@@ -25,13 +26,14 @@ export class SystemStatusController {
     return this._systemStatusService.getStatus(org.id);
   }
 
-  // The loops serve every workspace of the install, so superadmin only
+  // The loops serve every workspace of the install, and every workspace creator
+  // has the SUPERADMIN role, so this checks the user's own flag
   @Post('/restart')
   restartLoop(
-    @GetOrgFromRequest() org: OrgWithRole,
+    @GetUserFromRequest() user: User,
     @Body() body: RestartLoopDto
   ) {
-    if (org.users?.[0]?.role !== 'SUPERADMIN') {
+    if (!user?.isSuperAdmin) {
       throw new ForbiddenException();
     }
     return this._systemStatusService.restartLoop(body.loop);

@@ -299,7 +299,7 @@ export const SystemStatusComponent: FC = () => {
                 </div>
                 {isLoop(row) &&
                   ['ok', 'problem'].includes(row.state) &&
-                  user?.role === 'SUPERADMIN' && (
+                  user?.isSuperAdmin && (
                     <RestartButton loop={row.key} onDone={mutate} />
                   )}
               </div>
