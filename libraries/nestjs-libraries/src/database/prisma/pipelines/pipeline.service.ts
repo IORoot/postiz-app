@@ -27,6 +27,7 @@ import {
 } from './pipeline.repository';
 import { PipelineManager } from './pipeline.manager';
 import { socialIntegrationList } from '@gitroom/nestjs-libraries/integrations/integration.manager';
+import { calendarThumbnail } from '@gitroom/helpers/utils/posts.list.minify';
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
 
@@ -144,6 +145,8 @@ export class PipelineService {
             state: post.state,
             intervalInDays: null,
             group: item.group,
+            batchId: post.batchId,
+            ...calendarThumbnail(post.image),
             creationMethod: 'QUEUE',
             pipelineId: pipeline.id,
             pipelineItemId: item.id,

@@ -570,7 +570,7 @@ export class PostsService {
   async getPostsMinified(orgId: string, query: GetPostsDto) {
     return minifyPosts({
       posts: await this._postRepository.getPosts(orgId, query, {
-        excludeQueuedPipeline: true,
+        calendar: true,
       }),
     });
   }

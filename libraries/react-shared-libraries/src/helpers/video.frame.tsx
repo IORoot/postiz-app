@@ -15,8 +15,9 @@ export const VideoFrame: FC<{
   autoplay?: boolean;
   showDuration?: boolean;
   onDuration?: (seconds: number) => void;
+  onError?: () => void;
 }> = (props) => {
-  const { url, showDuration, onDuration } = props;
+  const { url, showDuration, onDuration, onError } = props;
   const [duration, setDuration] = useState<number>();
   return (
     <>
@@ -25,6 +26,7 @@ export const VideoFrame: FC<{
         src={url + '#t=0.1'}
         preload="metadata"
         autoPlay={!!props?.autoplay}
+        onError={onError}
         onLoadedMetadata={
           showDuration || onDuration
             ? (e) => {

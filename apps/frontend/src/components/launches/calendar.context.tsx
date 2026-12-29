@@ -14,7 +14,8 @@ import {
 import dayjs from 'dayjs';
 import useSWR from 'swr';
 import { useFetch } from '@gitroom/helpers/utils/custom.fetch';
-import { Post, Integration, Tags } from '@prisma/client';
+import { Post } from '@prisma/client';
+import { CalendarPost } from '@gitroom/frontend/components/launches/calendar.boxes';
 import { useSearchParams } from 'next/navigation';
 import isoWeek from 'dayjs/plugin/isoWeek';
 import weekOfYear from 'dayjs/plugin/weekOfYear';
@@ -51,14 +52,7 @@ export const CalendarContext = createContext({
     refreshNeeded?: boolean;
   })[],
   trendings: [] as string[],
-  posts: [] as Array<
-    Post & {
-      integration: Integration;
-      tags: {
-        tag: Tags;
-      }[];
-    }
-  >,
+  posts: [] as CalendarPost[],
   // the publish date of each post, in the user's timezone. Keyed by the post
   // itself, the occurrences of a recurring post share the same id
   postDates: new Map<object, dayjs.Dayjs>(),
@@ -78,14 +72,7 @@ export const CalendarContext = createContext({
     /** empty **/
   },
   // List view specific
-  listPosts: [] as Array<
-    Post & {
-      integration: Integration;
-      tags: {
-        tag: Tags;
-      }[];
-    }
-  >,
+  listPosts: [] as CalendarPost[],
   listPage: 0,
   listTotalPages: 0,
   setListPage: (page: number) => {
