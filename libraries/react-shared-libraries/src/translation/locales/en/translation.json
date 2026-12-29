@@ -1039,5 +1039,17 @@
   "system_status_ok": "OK",
   "system_status_problem": "Problem",
   "system_status_unknown": "Unknown",
-  "system_status_last_seen": "Last seen"
+  "system_status_last_seen": "Last seen",
+  "system_status_loops": "Background loops",
+  "system_status_pipeline_scheduler": "Pipeline scheduler",
+  "system_status_missed_posts": "Missed-post check",
+  "system_status_off": "Off",
+  "system_status_off_some": "Turned off: {{names}}",
+  "system_status_last_check": "Last check",
+  "system_status_next_check": "Next check",
+  "system_status_restart": "Restart",
+  "system_status_restart_yes": "Yes, restart",
+  "system_status_restart_confirm": "This ends the current run and starts a new one, for every workspace. Posts already in progress are not affected.",
+  "system_status_restarted": "Restarted",
+  "system_status_restart_failed": "The restart could not be confirmed. Check the status, then try again."
 }

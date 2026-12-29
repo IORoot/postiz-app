@@ -1,8 +1,15 @@
-import { Controller, ForbiddenException, Get } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  ForbiddenException,
+  Get,
+  Post,
+} from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { Organization } from '@prisma/client';
 import { GetOrgFromRequest } from '@gitroom/nestjs-libraries/user/org.from.request';
 import { SystemStatusService } from '@gitroom/nestjs-libraries/database/prisma/system-status/system-status.service';
+import { RestartLoopDto } from '@gitroom/nestjs-libraries/dtos/system-status/system-status.dto';
 
 type OrgWithRole = Organization & { users: { role: string }[] };
 
@@ -16,6 +23,18 @@ export class SystemStatusController {
   getStatus(@GetOrgFromRequest() org: OrgWithRole) {
     this.assertWorkspaceAdmin(org);
     return this._systemStatusService.getStatus(org.id);
+  }
+
+  // The loops serve every workspace of the install, so superadmin only
+  @Post('/restart')
+  restartLoop(
+    @GetOrgFromRequest() org: OrgWithRole,
+    @Body() body: RestartLoopDto
+  ) {
+    if (org.users?.[0]?.role !== 'SUPERADMIN') {
+      throw new ForbiddenException();
+    }
+    return this._systemStatusService.restartLoop(body.loop);
   }
 
   private assertWorkspaceAdmin(org: OrgWithRole) {

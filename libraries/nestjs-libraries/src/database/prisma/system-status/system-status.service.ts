@@ -1,11 +1,27 @@
-import { Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { uniq } from 'lodash';
 import { TemporalService } from 'nestjs-temporal-core';
-import { Connection } from '@temporalio/client';
+import {
+  Connection,
+  WorkflowExecutionDescription,
+  WorkflowNotFoundError,
+} from '@temporalio/client';
 import { optionalTsToMs } from '@temporalio/common/lib/time';
 import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
 import { SystemStatusRepository } from '@gitroom/nestjs-libraries/database/prisma/system-status/system-status.repository';
-import { SystemStatusRow } from '@gitroom/nestjs-libraries/dtos/system-status/system-status.dto';
+import {
+  LOOPS,
+  loopsEnabled,
+  startLoop,
+} from '@gitroom/nestjs-libraries/temporal/infinite.workflow.register';
+import {
+  SystemLoop,
+  SystemStatusRow,
+} from '@gitroom/nestjs-libraries/dtos/system-status/system-status.dto';
 
 const CHECK_TIMEOUT_MS = 3000;
 // An idle worker polls about once a minute
@@ -15,6 +31,24 @@ const WORKER_GONE_MS = 2 * 60 * 1000;
 // platform workers are activity-only
 const WORKFLOW_TASKS = 1;
 const ACTIVITY_TASKS = 2;
+
+// A loop is stuck when its last check is older than its pause between checks
+// plus all the attempts of one check
+const LOOP_CHECKS = {
+  [SystemLoop.PIPELINE_SCHEDULER]: {
+    stuckMs: 10 * 60 * 1000,
+    impact: 'queued pipeline posts may not go out',
+  },
+  [SystemLoop.MISSED_POSTS]: {
+    stuckMs: 2 * 60 * 60 * 1000,
+    impact: 'late posts are not retried',
+  },
+};
+const LOOPS_OFF =
+  'Turned off, because the RUN_CRON setting is not set. To turn it on, set RUN_CRON to true and restart the Postiz container.';
+
+type Failure =
+  WorkflowExecutionDescription['raw']['pendingActivities'][number]['lastFailure'];
 
 @Injectable()
 export class SystemStatusService {
@@ -38,6 +72,8 @@ export class SystemStatusService {
         )
       ),
     ]);
+
+    const orchestrator = this.orchestratorRow(!!temporal);
 
     return [
       providers
@@ -65,10 +101,33 @@ export class SystemStatusService {
               'Temporal is not responding, so no post can be published. Check that the Temporal container is running.',
           },
       ...(await Promise.all([
-        this.orchestratorRow(!!temporal),
+        orchestrator,
         ...this.platformRows(providers, !!temporal),
+        this.loopRow(SystemLoop.PIPELINE_SCHEDULER, !!temporal, orchestrator),
+        this.loopRow(SystemLoop.MISSED_POSTS, !!temporal, orchestrator),
       ])),
     ];
+  }
+
+  // Ends the current run, if any, and starts a new one
+  async restartLoop(loop: SystemLoop) {
+    if (!loopsEnabled()) {
+      throw new BadRequestException(LOOPS_OFF);
+    }
+
+    const restarted = await this.attempt(`restart ${loop}`, () =>
+      this.temporalCall(async () => {
+        await startLoop(this._temporalService, loop, {
+          workflowIdConflictPolicy: 'TERMINATE_EXISTING',
+        });
+        return true;
+      })
+    );
+    if (!restarted) {
+      throw new ServiceUnavailableException(
+        'The restart could not be confirmed'
+      );
+    }
   }
 
   private orchestratorRow(temporalUp: boolean) {
@@ -145,6 +204,161 @@ export class SystemStatusService {
       reason: connected ? reasons.ok : reasons.problem,
       ...(lastSeen ? { lastAt: new Date(lastSeen).toISOString() } : {}),
     };
+  }
+
+  private async loopRow(
+    key: SystemLoop,
+    temporalUp: boolean,
+    orchestrator: Promise<SystemStatusRow>
+  ): Promise<SystemStatusRow> {
+    if (!loopsEnabled()) {
+      return { key, state: 'off', reason: LOOPS_OFF };
+    }
+    if (!temporalUp) {
+      return { key, state: 'unknown', reason: 'Waiting for Temporal.' };
+    }
+
+    const run = await this.attempt(key, () =>
+      this.temporalCall((connection) => this.readLoop(connection, key))
+    );
+    if (!run) {
+      return {
+        key,
+        state: 'unknown',
+        reason:
+          'Temporal did not say whether this is running. If this does not clear, check the backend log.',
+      };
+    }
+
+    const { stuckMs, impact } = LOOP_CHECKS[key];
+    const { running, lastMs, nextMs, failure } = run;
+    const times = {
+      ...(lastMs ? { lastAt: new Date(lastMs).toISOString() } : {}),
+      ...(running && nextMs ? { nextAt: new Date(nextMs).toISOString() } : {}),
+    };
+    if (failure) {
+      console.error(`Last check of ${key} failed:`, failure.message);
+    }
+    const failed = failure
+      ? ` Its last check failed because ${this.failureReason(failure)}.`
+      : '';
+
+    if (!running) {
+      return {
+        key,
+        state: 'problem',
+        reason: `It is not running, so ${impact}. A superadmin can restart it here.${failed}`,
+        ...times,
+      };
+    }
+    if (failure) {
+      return {
+        key,
+        state: 'problem',
+        reason: `It is running, but ${impact}.${failed}`,
+        ...times,
+      };
+    }
+    if ((await orchestrator).state !== 'ok') {
+      return {
+        key,
+        state: 'unknown',
+        reason: 'Waiting for the orchestrator.',
+        ...times,
+      };
+    }
+    if (Date.now() - lastMs > stuckMs) {
+      return {
+        key,
+        state: 'problem',
+        reason: `It is running but has stopped checking, so ${impact}. A superadmin can restart it here.`,
+        ...times,
+      };
+    }
+    return { key, state: 'ok', reason: 'It is running.', ...times };
+  }
+
+  // The scheduler workflow swallows a failed check, so the last check is read
+  // from the recent end of the history: the last finished activity, and the
+  // timer started after it
+  private async readLoop(connection: Connection, loop: SystemLoop) {
+    const { workflowId } = LOOPS[loop];
+    const description = await this._temporalService.client
+      .getRawClient()
+      .workflow.getHandle(workflowId)
+      .describe()
+      .catch((err): undefined => {
+        if (err instanceof WorkflowNotFoundError) {
+          return undefined;
+        }
+        throw err;
+      });
+    if (!description) {
+      return { running: false };
+    }
+
+    const running = description.status.name === 'RUNNING';
+    let lastMs: number | undefined;
+    let nextMs: number | undefined;
+    let failure: Failure | undefined;
+    let timerFired = false;
+    let nextPageToken: Uint8Array | undefined;
+
+    do {
+      const page =
+        await connection.workflowService.getWorkflowExecutionHistoryReverse({
+          namespace: process.env.TEMPORAL_NAMESPACE || 'default',
+          execution: { workflowId, runId: description.runId },
+          maximumPageSize: 50,
+          nextPageToken,
+        });
+      for (const event of page.history?.events || []) {
+        const failed =
+          event.activityTaskFailedEventAttributes ||
+          event.activityTaskTimedOutEventAttributes;
+        if (failed || event.activityTaskCompletedEventAttributes) {
+          lastMs = optionalTsToMs(event.eventTime);
+          failure = failed?.failure || undefined;
+          break;
+        }
+        const timer = event.timerStartedEventAttributes;
+        if (event.timerFiredEventAttributes) {
+          timerFired = true;
+        } else if (timer && !timerFired) {
+          nextMs =
+            optionalTsToMs(event.eventTime) +
+            optionalTsToMs(timer.startToFireTimeout);
+        }
+      }
+      nextPageToken = page.nextPageToken;
+    } while (!lastMs && nextPageToken?.length);
+
+    // Failed attempts are not in the history until the last one
+    const retry = description.raw.pendingActivities?.find((p) => p.lastFailure);
+    if (retry) {
+      return {
+        running,
+        lastMs: optionalTsToMs(retry.lastAttemptCompleteTime) || lastMs,
+        nextMs: optionalTsToMs(retry.nextAttemptScheduleTime),
+        failure: retry.lastFailure,
+      };
+    }
+    return {
+      running,
+      lastMs: lastMs || (running ? description.startTime.getTime() : undefined),
+      nextMs,
+      failure,
+    };
+  }
+
+  // The message itself can hold addresses and credentials
+  private failureReason(failure: Failure) {
+    if (failure.timeoutFailureInfo) {
+      return 'it did not finish in time';
+    }
+    return failure.applicationFailureInfo?.type?.startsWith('PrismaClient')
+      ? 'a database query failed'
+      : 'of an unexpected error. The details are in the backend log';
   }
 
   // The deadline stops the SDK from retrying a call nobody waits for anymore

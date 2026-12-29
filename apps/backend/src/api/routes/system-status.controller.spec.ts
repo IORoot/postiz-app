@@ -1,4 +1,5 @@
 import { ForbiddenException } from '@nestjs/common';
+import { SystemLoop } from '@gitroom/nestjs-libraries/dtos/system-status/system-status.dto';
 import { SystemStatusController } from './system-status.controller';
 
 const orgWithRole = (role: string) => ({ id: 'org-1', users: [{ role }] } as any);
@@ -6,7 +7,11 @@ const orgWithRole = (role: string) => ({ id: 'org-1', users: [{ role }] } as any
 describe('SystemStatusController', () => {
   const rows = [{ key: 'redis', state: 'ok', reason: 'Redis is responding.' }];
   const getStatus = jest.fn().mockResolvedValue(rows);
-  const controller = new SystemStatusController({ getStatus } as any);
+  const restartLoop = jest.fn().mockResolvedValue(undefined);
+  const controller = new SystemStatusController({
+    getStatus,
+    restartLoop,
+  } as any);
 
   it('rejects a plain member', () => {
     expect(() => controller.getStatus(orgWithRole('USER'))).toThrow(
@@ -20,5 +25,21 @@ describe('SystemStatusController', () => {
       rows
     );
     expect(getStatus).toHaveBeenCalledWith('org-1');
+  });
+
+  it.each(['USER', 'ADMIN'])('does not let %s restart a loop', async (role) => {
+    expect(() =>
+      controller.restartLoop(orgWithRole(role), {
+        loop: SystemLoop.MISSED_POSTS,
+      })
+    ).toThrow(ForbiddenException);
+    expect(restartLoop).not.toHaveBeenCalled();
+  });
+
+  it('lets a superadmin restart a loop', async () => {
+    await controller.restartLoop(orgWithRole('SUPERADMIN'), {
+      loop: SystemLoop.MISSED_POSTS,
+    });
+    expect(restartLoop).toHaveBeenCalledWith('missed-posts');
   });
 });
