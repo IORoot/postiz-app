@@ -1,4 +1,8 @@
-import { pipelineExistingData } from './pipeline.utils';
+import {
+  pipelineExistingData,
+  pipelineQueueItemCanCleanup,
+  pipelineQueueItemCanDelete,
+} from './pipeline.utils';
 
 const row = (id: string, channel: string, extra: Record<string, unknown> = {}) => ({
   id,
@@ -86,5 +90,24 @@ describe('pipelineExistingData', () => {
     ] as any);
 
     expect(data!.settings).toEqual({});
+  });
+});
+
+describe('queue item menu rules', () => {
+  const statuses = ['QUEUED', 'PUBLISHING', 'PUBLISHED', 'FAILED'] as const;
+
+  it('allows Delete on queued, failed and published cards', () => {
+    expect(statuses.filter(pipelineQueueItemCanDelete)).toEqual([
+      'QUEUED',
+      'PUBLISHED',
+      'FAILED',
+    ]);
+  });
+
+  it('allows Remove only on queued and failed cards', () => {
+    expect(statuses.filter(pipelineQueueItemCanCleanup)).toEqual([
+      'QUEUED',
+      'FAILED',
+    ]);
   });
 });

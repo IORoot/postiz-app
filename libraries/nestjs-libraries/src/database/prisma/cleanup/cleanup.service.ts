@@ -66,6 +66,13 @@ export class CleanupService {
         return this.previewMediaPurge(org, true);
       case CleanupAction.MEDIA_DELETE_ALL:
         return this.previewMediaPurge(org, false);
+      case CleanupAction.EMPTY_ITEMS_REMOVE:
+        return {
+          queueItems: await this._cleanupRepository.countEmptyItems(
+            org,
+            stuckCutoff
+          ),
+        };
       case CleanupAction.STUCK_ITEMS_RELEASE:
         return {
           queueItems: await this._cleanupRepository.countStuckItems(
@@ -109,6 +116,8 @@ export class CleanupService {
         return this.purgeMedia(org, true);
       case CleanupAction.MEDIA_DELETE_ALL:
         return this.purgeMedia(org, false);
+      case CleanupAction.EMPTY_ITEMS_REMOVE:
+        return this._cleanupRepository.removeEmptyItems(org, stuckCutoff);
       case CleanupAction.STUCK_ITEMS_RELEASE:
         await this.terminatePostWorkflows(
           org,

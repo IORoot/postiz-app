@@ -1058,6 +1058,12 @@ export class PostsService {
       return { id: post.id };
     }
 
+    // after the delete, a published card only goes once none of its posts is left
+    await this._pipelineRepository.removeEmptyPublishedQueueItemByGroup(
+      orgId,
+      group
+    );
+
     return { error: true };
   }
 
