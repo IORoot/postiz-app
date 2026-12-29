@@ -339,6 +339,39 @@ export class CleanupRepository {
     });
   }
 
+  // ---- empty pipeline items ----
+
+  // Items with no live posts. One still being created, or claimed after the
+  // cutoff, may be about to get its posts or publish them, so it is left alone
+  private emptyItemWhere(
+    org: string,
+    cutoff: Date
+  ): Prisma.PipelineQueueItemWhereInput {
+    return {
+      ...this.queueItemWhere(org, false),
+      deletedAt: null,
+      posts: { none: { deletedAt: null } },
+      OR: [
+        { status: { in: ['QUEUED', 'PUBLISHED', 'FAILED'] } },
+        { status: 'PUBLISHING', claimedAt: { lt: cutoff } },
+      ],
+    };
+  }
+
+  countEmptyItems(org: string, cutoff: Date) {
+    return this.db.pipelineQueueItem.count({
+      where: this.emptyItemWhere(org, cutoff),
+    });
+  }
+
+  async removeEmptyItems(org: string, cutoff: Date): Promise<CleanupResult> {
+    const items = await this.db.pipelineQueueItem.updateMany({
+      where: this.emptyItemWhere(org, cutoff),
+      data: { status: 'REMOVED', deletedAt: new Date() },
+    });
+    return { queueItems: items.count };
+  }
+
   // ---- stuck pipeline items ----
 
   private stuckItemWhere(
