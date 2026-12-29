@@ -3,7 +3,7 @@ import {
   Injectable,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { uniq } from 'lodash';
+import { minBy, uniq } from 'lodash';
 import { TemporalService } from 'nestjs-temporal-core';
 import {
   Connection,
@@ -13,6 +13,8 @@ import {
 import { optionalTsToMs } from '@temporalio/common/lib/time';
 import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
 import { SystemStatusRepository } from '@gitroom/nestjs-libraries/database/prisma/system-status/system-status.repository';
+import { PipelineRepository } from '@gitroom/nestjs-libraries/database/prisma/pipelines/pipeline.repository';
+import { getQueuedPipelinePostDates } from '@gitroom/nestjs-libraries/database/prisma/pipelines/pipeline.schedule';
 import {
   LOOPS,
   loopsEnabled,
@@ -20,6 +22,7 @@ import {
 } from '@gitroom/nestjs-libraries/temporal/infinite.workflow.register';
 import {
   SystemLoop,
+  SystemStatusPost,
   SystemStatusRow,
 } from '@gitroom/nestjs-libraries/dtos/system-status/system-status.dto';
 
@@ -50,11 +53,16 @@ const LOOPS_OFF =
 type Failure =
   WorkflowExecutionDescription['raw']['pendingActivities'][number]['lastFailure'];
 
+type StatusPost = Awaited<
+  ReturnType<SystemStatusRepository['getOverduePosts']>
+>[number];
+
 @Injectable()
 export class SystemStatusService {
   constructor(
     private _systemStatusRepository: SystemStatusRepository,
-    private _temporalService: TemporalService
+    private _temporalService: TemporalService,
+    private _pipelineRepository: PipelineRepository
   ) {}
 
   async getStatus(org: string): Promise<SystemStatusRow[]> {
@@ -105,6 +113,7 @@ export class SystemStatusService {
         ...this.platformRows(providers, !!temporal),
         this.loopRow(SystemLoop.PIPELINE_SCHEDULER, !!temporal, orchestrator),
         this.loopRow(SystemLoop.MISSED_POSTS, !!temporal, orchestrator),
+        ...this.postRows(org, !!providers),
       ])),
     ];
   }
@@ -359,6 +368,127 @@ export class SystemStatusService {
     return failure.applicationFailureInfo?.type?.startsWith('PrismaClient')
       ? 'a database query failed'
       : 'of an unexpected error. The details are in the backend log';
+  }
+
+  private postRows(org: string, databaseUp: boolean) {
+    return [
+      this.postRow('posts:last', databaseUp, () => this.lastPublished(org)),
+      this.postRow('posts:next', databaseUp, () => this.nextDue(org)),
+      this.postRow('posts:overdue', databaseUp, () => this.overduePosts(org)),
+      this.postRow('posts:failed', databaseUp, () => this.failedPosts(org)),
+    ];
+  }
+
+  private async postRow(
+    key: string,
+    databaseUp: boolean,
+    load: () => Promise<Omit<SystemStatusRow, 'key'>>
+  ): Promise<SystemStatusRow> {
+    if (!databaseUp) {
+      return { key, state: 'unknown', reason: 'Waiting for the database.' };
+    }
+
+    const row = await this.attempt(key, load);
+    return row
+      ? { key, ...row }
+      : {
+          key,
+          state: 'unknown',
+          reason:
+            'These posts could not be read. If this does not clear, check the backend log.',
+        };
+  }
+
+  private async lastPublished(
+    org: string
+  ): Promise<Omit<SystemStatusRow, 'key'>> {
+    const post = await this._systemStatusRepository.getLastPublishedPost(org);
+    return {
+      state: 'ok',
+      reason: post
+        ? 'The most recent post that went out.'
+        : 'Nothing has been published yet.',
+      posts: post ? [this.toStatusPost(post)] : [],
+    };
+  }
+
+  private async nextDue(org: string): Promise<Omit<SystemStatusRow, 'key'>> {
+    const [scheduled, pipelines] = await Promise.all([
+      this._systemStatusRepository.getNextScheduledPost(org),
+      this._pipelineRepository.getActivePipelinesForCalendar(org),
+    ]);
+    const projected = minBy(
+      [...getQueuedPipelinePostDates(pipelines, new Date())],
+      ([, date]) => date.getTime()
+    );
+    const queued =
+      projected && (!scheduled || projected[1] < scheduled.publishDate)
+        ? await this._systemStatusRepository.getPost(org, projected[0])
+        : null;
+    const post = queued
+      ? { ...queued, publishDate: projected![1] }
+      : scheduled;
+    return {
+      state: 'ok',
+      reason: post
+        ? 'The next post that will go out.'
+        : 'No post is waiting to go out.',
+      posts: post ? [this.toStatusPost(post)] : [],
+    };
+  }
+
+  private async failedPosts(
+    org: string
+  ): Promise<Omit<SystemStatusRow, 'key'>> {
+    const posts = await this._systemStatusRepository.getFailedPosts(org);
+    return {
+      state: posts.length ? 'problem' : 'ok',
+      reason: posts.length
+        ? 'The latest posts that failed in the last 7 days. Fix the cause, then reschedule or delete them.'
+        : 'No post failed in the last 7 days.',
+      posts: posts.map((post) =>
+        this.toStatusPost(
+          post,
+          post.error || 'No clear reason was given. See the error log.'
+        )
+      ),
+    };
+  }
+
+  private async overduePosts(
+    org: string
+  ): Promise<Omit<SystemStatusRow, 'key'>> {
+    const posts = await this._systemStatusRepository.getOverduePosts(org);
+    return {
+      state: posts.length ? 'problem' : 'ok',
+      reason: posts.length
+        ? 'These posts are more than 15 minutes late. Fix any problem shown above or next to the post. Postiz tries late posts again every hour, for up to 2 days.'
+        : 'No post is overdue.',
+      posts: posts.map((post) =>
+        this.toStatusPost(post, this.channelProblem(post.integration))
+      ),
+    };
+  }
+
+  private channelProblem(channel: StatusPost['integration']) {
+    if (channel.disabled) {
+      return 'This channel is disabled. Enable it so the post can go out.';
+    }
+    return channel.refreshNeeded
+      ? 'This channel needs reconnecting. Reconnect it so the post can go out.'
+      : undefined;
+  }
+
+  // Picks the fields by hand so nothing else of the post or channel gets out
+  private toStatusPost(post: StatusPost, reason?: string): SystemStatusPost {
+    return {
+      id: post.id,
+      content: post.content,
+      publishDate: post.publishDate.toISOString(),
+      channel: post.integration.customName || post.integration.name,
+      platform: post.integration.providerIdentifier,
+      ...(reason ? { reason } : {}),
+    };
   }
 
   // The deadline stops the SDK from retrying a call nobody waits for anymore

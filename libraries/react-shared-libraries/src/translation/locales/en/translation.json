@@ -1051,5 +1051,11 @@
   "system_status_restart_yes": "Yes, restart",
   "system_status_restart_confirm": "This ends the current run and starts a new one, for every workspace. Posts already in progress are not affected.",
   "system_status_restarted": "Restarted",
-  "system_status_restart_failed": "The restart could not be confirmed. Check the status, then try again."
+  "system_status_restart_failed": "The restart could not be confirmed. Check the status, then try again.",
+  "system_status_posts": "Posts",
+  "system_status_posts_last": "Last published",
+  "system_status_posts_next": "Next due",
+  "system_status_posts_overdue": "Overdue posts",
+  "system_status_posts_failed": "Recently failed posts",
+  "system_status_error_log": "Open the error log"
 }

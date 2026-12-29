@@ -2,10 +2,12 @@
 
 import React, { FC, useCallback, useState } from 'react';
 import useSWR from 'swr';
+import Link from 'next/link';
 import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
 import { capitalize } from 'lodash';
 import { useFetch } from '@gitroom/helpers/utils/custom.fetch';
+import { stripHtmlValidation } from '@gitroom/helpers/utils/strip.html.validation';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import { deleteDialog } from '@gitroom/react/helpers/delete.dialog';
 import { Button } from '@gitroom/react/form/button';
@@ -70,13 +72,17 @@ const StateLabel: FC<{ state: SystemStatusRow['state'] }> = ({ state }) => {
   );
 };
 
+const StatusTime: FC<{ date: string }> = ({ date }) => (
+  <time dateTime={date} title={dayjs(date).format('MMM D, YYYY h:mm:ss A')}>
+    {dayjs(date).fromNow()}
+  </time>
+);
+
 const RowTime: FC<{ label: string; at?: string }> = ({ label, at }) =>
   at ? (
     <div className="text-[12px] text-textItemBlur">
       {label}{' '}
-      <time dateTime={at} title={dayjs(at).format('MMM D, YYYY h:mm:ss A')}>
-        {dayjs(at).fromNow()}
-      </time>
+      <StatusTime date={at} />
     </div>
   ) : null;
 
@@ -132,6 +138,54 @@ const RestartButton: FC<{ loop: string; onDone: () => Promise<unknown> }> = ({
   );
 };
 
+const PostsGroup: FC<{
+  rows: SystemStatusRow[];
+  labelOf: (key: string) => string;
+}> = ({ rows, labelOf }) => {
+  const t = useT();
+  return (
+    <div className="bg-sixth border-fifth border rounded-[4px] p-[24px] flex flex-col gap-[16px]">
+      <div>{t('system_status_posts', 'Posts')}</div>
+      {rows.map((row) => (
+        <div key={row.key} className="flex gap-[16px]">
+          <StateLabel state={row.state} />
+          <div className="flex flex-col flex-1 min-w-0">
+            <div className="text-[14px]">{labelOf(row.key)}</div>
+            <div className="text-[12px] text-textItemBlur">{row.reason}</div>
+            {!!row.posts?.length && (
+              <ul className="flex flex-col gap-[8px] mt-[8px]">
+                {row.posts.map((post) => (
+                  <li key={post.id} className="text-[12px]">
+                    <div className="text-[14px] truncate">
+                      {stripHtmlValidation('none', post.content).trim() ||
+                        t('no_content', 'no content')}
+                    </div>
+                    <div className="text-textItemBlur">
+                      {post.channel} ({capitalize(post.platform)}),{' '}
+                      <StatusTime date={post.publishDate} />
+                    </div>
+                    {!!post.reason && (
+                      <div className="break-words">{post.reason}</div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {row.key === 'posts:failed' && !!row.posts?.length && (
+              <Link
+                href="/error-log"
+                className="text-[12px] underline mt-[8px] self-start"
+              >
+                {t('system_status_error_log', 'Open the error log')}
+              </Link>
+            )}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+};
+
 export const SystemStatusComponent: FC = () => {
   const t = useT();
   const user = useUser();
@@ -151,7 +205,12 @@ export const SystemStatusComponent: FC = () => {
       'system_status_missed_posts',
       'Missed-post check'
     ),
+    'posts:last': t('system_status_posts_last', 'Last published'),
+    'posts:next': t('system_status_posts_next', 'Next due'),
+    'posts:overdue': t('system_status_posts_overdue', 'Overdue posts'),
+    'posts:failed': t('system_status_posts_failed', 'Recently failed posts'),
   };
+  const isPostRow = (row: SystemStatusRow) => row.key.startsWith('posts:');
   const labelOf = (key: string) =>
     labels[key] ||
     t('system_status_worker', 'Platform worker: {{platform}}', {
@@ -168,7 +227,7 @@ export const SystemStatusComponent: FC = () => {
   const groups = [
     {
       title: t('system_status_services', 'Services'),
-      rows: (rows || []).filter((row) => !isLoop(row)),
+      rows: (rows || []).filter((row) => !isLoop(row) && !isPostRow(row)),
     },
     {
       title: t('system_status_loops', 'Background loops'),
@@ -247,6 +306,10 @@ export const SystemStatusComponent: FC = () => {
             ))}
           </div>
         ))}
+
+      {!!rows && !error && (
+        <PostsGroup rows={rows.filter(isPostRow)} labelOf={labelOf} />
+      )}
     </div>
   );
 };
