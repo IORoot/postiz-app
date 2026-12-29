@@ -606,6 +606,7 @@ export class IntegrationService {
 
       await ioRedis.set(`organization:${state}`, org, 'EX', 3600);
       await ioRedis.set(`login:${state}`, codeVerifier, 'EX', 3600);
+      await ioRedis.set(`provider:${state}`, provider.identifier, 'EX', 3600);
       if (redirectUrl) {
         await ioRedis.set(`redirect:${state}`, redirectUrl, 'EX', 3600);
       }
@@ -912,118 +913,6 @@ export class IntegrationService {
       failed,
       lastId: integrations[integrations.length - 1]?.id,
     };
-  }
-
-  async createConnectLink(
-    org: string,
-    integration: string,
-    redirectUrl?: string
-  ) {
-    if (
-      !this._integrationManager
-        .getAllowedSocialsIntegrations()
-        .includes(integration) ||
-      this._integrationManager.isHiddenProvider(integration)
-    ) {
-      throw new HttpException('Integration not allowed', HttpStatus.BAD_REQUEST);
-    }
-
-    if (
-      !this._integrationManager
-        .getLinkableSocialsIntegrations()
-        .includes(integration)
-    ) {
-      throw new HttpException(
-        'This integration cannot be connected with a link',
-        HttpStatus.BAD_REQUEST
-      );
-    }
-
-    const token = randomBytes(32).toString('hex');
-    await ioRedis.set(
-      `connectLink:${token}`,
-      JSON.stringify({
-        org,
-        integration,
-        redirectUrl,
-        redirectTo: redirectUrl
-          ? this.connectLinkRedirectHost(redirectUrl)
-          : undefined,
-      }),
-      'EX',
-      3600
-    );
-
-    return { url: `${process.env.FRONTEND_URL}/integrations/connect/${token}` };
-  }
-
-  private connectLinkRedirectHost(redirectUrl: string) {
-    try {
-      const { protocol, host } = new URL(redirectUrl);
-      if (['http:', 'https:'].includes(protocol) && !redirectUrl.includes('#')) {
-        return host;
-      }
-    } catch (err) {}
-
-    throw new HttpException(
-      'The redirect URL must be an http(s) URL without a fragment',
-      HttpStatus.BAD_REQUEST
-    );
-  }
-
-  private async loadConnectLink(token: string) {
-    const link = JSON.parse(
-      (await ioRedis.get(`connectLink:${token}`)) || 'null'
-    ) as {
-      org: string;
-      integration: string;
-      redirectUrl?: string;
-      redirectTo?: string;
-    } | null;
-    if (!link) {
-      throw new HttpException(
-        'This connection link expired, please ask for a new one',
-        HttpStatus.NOT_FOUND
-      );
-    }
-    return link;
-  }
-
-  async getConnectLinkOrganization(token: string) {
-    return (await this.loadConnectLink(token)).org;
-  }
-
-  async getConnectLink(token: string) {
-    const { integration, redirectTo } = await this.loadConnectLink(token);
-    const provider = this._integrationManager.getSocialIntegration(integration);
-    return {
-      identifier: provider.identifier,
-      name: provider.name,
-      ...(redirectTo ? { redirectTo } : {}),
-    };
-  }
-
-  async startConnectLink(token: string) {
-    const { org, integration, redirectUrl } = await this.loadConnectLink(token);
-    const provider = this._integrationManager.getSocialIntegration(integration);
-
-    try {
-      const { codeVerifier, state, url } = await provider.generateAuthUrl();
-
-      await ioRedis.set(`organization:${state}`, org, 'EX', 3600);
-      await ioRedis.set(`login:${state}`, codeVerifier, 'EX', 3600);
-      await ioRedis.set(`provider:${state}`, provider.identifier, 'EX', 3600);
-      if (redirectUrl) {
-        await ioRedis.set(`redirect:${state}`, redirectUrl, 'EX', 3600);
-      }
-
-      return { url };
-    } catch (err) {
-      throw new HttpException(
-        'Failed to generate auth URL',
-        HttpStatus.INTERNAL_SERVER_ERROR
-      );
-    }
   }
 
   async findFreeDateTime(
