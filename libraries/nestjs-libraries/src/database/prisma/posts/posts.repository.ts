@@ -30,6 +30,68 @@ dayjs.extend(weekOfYear);
 dayjs.extend(isSameOrAfter);
 dayjs.extend(utc);
 
+// Post.error persists the raw serialized workflow failure; only curated
+// provider messages are surfaced to the calendar and the public API —
+// bad_body failures whose message came from a provider handleErrors
+// mapping or a hand-written provider throw (unmapped API responses carry
+// the 'Unknown Error' placeholder instead). Internal debug strings (e.g.
+// 'No Post') and unmapped failures come out as null, except the two
+// unconfirmed-post strings and timeouts, which get the notification's text,
+// and the reconnect / disabled channel stops, which get a fixed text.
+export const curatedPostError = (
+  error?: string | null,
+  integration?: { providerIdentifier: string; name: string }
+): string | null => {
+  if (!error) {
+    return null;
+  }
+  // the post may be live, but the platform never gave a final status
+  const unconfirmed = `Your post was sent to ${capitalize(
+    integration?.providerIdentifier
+  )}, but we couldn't confirm it was published. Please check your ${
+    integration?.name
+  } account before posting again to avoid duplicates.`;
+  if (
+    error === 'Could not confirm the post status' ||
+    error === 'Could not publish after several attempts'
+  ) {
+    return unconfirmed;
+  }
+  const reconnect = `We couldn't post to ${capitalize(
+    integration?.providerIdentifier
+  )} because your ${
+    integration?.name
+  } channel needs to be reconnected.`;
+  if (error === 'Refresh channel needed') {
+    return reconnect;
+  }
+  if (error === 'Channel disabled') {
+    return `We couldn't post to ${capitalize(
+      integration?.providerIdentifier
+    )} because your ${integration?.name} channel is disabled.`;
+  }
+  try {
+    const parsed = JSON.parse(error);
+    if (parsed?.failure?.cause?.timeoutFailureInfo) {
+      return unconfirmed;
+    }
+    const [type, message] = parsed?.cause?.failure?.message
+      ? [parsed?.cause?.type, parsed?.cause?.failure?.message]
+      : [
+          parsed?.failure?.cause?.applicationFailureInfo?.type,
+          parsed?.failure?.cause?.message,
+        ];
+    if (type === 'refresh_token') {
+      return reconnect;
+    }
+    return type === 'bad_body' && message && message !== 'Unknown Error'
+      ? message
+      : null;
+  } catch (err) {
+    return null;
+  }
+};
+
 @Injectable()
 export class PostsRepository {
   constructor(
@@ -164,68 +226,6 @@ export class PostsRepository {
     });
   }
 
-  // Post.error persists the raw serialized workflow failure; only curated
-  // provider messages are surfaced to the calendar and the public API —
-  // bad_body failures whose message came from a provider handleErrors
-  // mapping or a hand-written provider throw (unmapped API responses carry
-  // the 'Unknown Error' placeholder instead). Internal debug strings (e.g.
-  // 'No Post') and unmapped failures come out as null, except the two
-  // unconfirmed-post strings and timeouts, which get the notification's text,
-  // and the reconnect / disabled channel stops, which get a fixed text.
-  private curatedError(
-    error?: string | null,
-    integration?: { providerIdentifier: string; name: string }
-  ): string | null {
-    if (!error) {
-      return null;
-    }
-    // the post may be live, but the platform never gave a final status
-    const unconfirmed = `Your post was sent to ${capitalize(
-      integration?.providerIdentifier
-    )}, but we couldn't confirm it was published. Please check your ${
-      integration?.name
-    } account before posting again to avoid duplicates.`;
-    if (
-      error === 'Could not confirm the post status' ||
-      error === 'Could not publish after several attempts'
-    ) {
-      return unconfirmed;
-    }
-    const reconnect = `We couldn't post to ${capitalize(
-      integration?.providerIdentifier
-    )} because your ${
-      integration?.name
-    } channel needs to be reconnected.`;
-    if (error === 'Refresh channel needed') {
-      return reconnect;
-    }
-    if (error === 'Channel disabled') {
-      return `We couldn't post to ${capitalize(
-        integration?.providerIdentifier
-      )} because your ${integration?.name} channel is disabled.`;
-    }
-    try {
-      const parsed = JSON.parse(error);
-      if (parsed?.failure?.cause?.timeoutFailureInfo) {
-        return unconfirmed;
-      }
-      const [type, message] = parsed?.cause?.failure?.message
-        ? [parsed?.cause?.type, parsed?.cause?.failure?.message]
-        : [
-            parsed?.failure?.cause?.applicationFailureInfo?.type,
-            parsed?.failure?.cause?.message,
-          ];
-      if (type === 'refresh_token') {
-        return reconnect;
-      }
-      return type === 'bad_body' && message && message !== 'Unknown Error'
-        ? message
-        : null;
-    } catch (err) {
-      return null;
-    }
-  }
-
   async getPosts(
     orgId: string,
     query: GetPostsDto,
@@ -334,7 +334,7 @@ export class PostsRepository {
         // the stored error stays on the row after a retry succeeds
         error:
           row.state === 'ERROR'
-            ? this.curatedError(row.error, row.integration)
+            ? curatedPostError(row.error, row.integration)
             : null,
       };
       if (!post.intervalInDays || post.intervalInDays < 1) {
@@ -514,7 +514,7 @@ export class PostsRepository {
       ...calendarThumbnail(image),
       error:
         post.state === 'ERROR'
-          ? this.curatedError(post.error, post.integration)
+          ? curatedPostError(post.error, post.integration)
           : null,
     }));
   }
@@ -566,7 +566,7 @@ export class PostsRepository {
         ...calendarThumbnail(image),
         error:
         post.state === 'ERROR'
-          ? this.curatedError(post.error, post.integration)
+          ? curatedPostError(post.error, post.integration)
           : null,
       })),
       total,

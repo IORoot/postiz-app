@@ -35,6 +35,7 @@ import { AppsComponent } from '@gitroom/frontend/components/settings/apps.compon
 import { ThirdPartyComponent } from '@gitroom/frontend/components/third-parties/third-party.component';
 import { Plugs } from '@gitroom/frontend/components/plugs/plugs';
 import { CleanupComponent } from '@gitroom/frontend/components/settings/cleanup.component';
+import { SystemStatusComponent } from '@gitroom/frontend/components/settings/system-status.component';
 export const SettingsPopup: FC<{
   getRef?: Ref<any>;
 }> = (props) => {
@@ -112,6 +113,10 @@ export const SettingsPopup: FC<{
     arr.push({ tab: 'apps', label: t('apps', 'Apps') });
     if (user?.role === 'ADMIN' || user?.role === 'SUPERADMIN') {
       arr.push({ tab: 'cleanup', label: t('cleanup', 'Clean up') });
+      arr.push({
+        tab: 'system_status',
+        label: t('system_status', 'Status'),
+      });
     }
 
     return arr;
@@ -236,6 +241,13 @@ export const SettingsPopup: FC<{
                 (user?.role === 'ADMIN' || user?.role === 'SUPERADMIN') && (
                   <div>
                     <CleanupComponent />
+                  </div>
+                )}
+
+              {tab === 'system_status' &&
+                (user?.role === 'ADMIN' || user?.role === 'SUPERADMIN') && (
+                  <div>
+                    <SystemStatusComponent />
                   </div>
                 )}
 

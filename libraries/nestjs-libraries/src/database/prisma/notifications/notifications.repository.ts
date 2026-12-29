@@ -19,7 +19,11 @@ export class NotificationsRepository {
     });
   }
 
-  async getMainPageCount(organizationId: string, userId: string) {
+  async getMainPageCount(
+    organizationId: string,
+    userId: string,
+    isAdmin: boolean
+  ) {
     const { lastReadNotifications } = (await this.getLastReadNotification(
       userId
     ))!;
@@ -28,6 +32,7 @@ export class NotificationsRepository {
       total: await this._notifications.model.notifications.count({
         where: {
           organizationId,
+          ...(isAdmin ? {} : { adminOnly: false }),
           createdAt: {
             gt: lastReadNotifications!,
           },
@@ -36,11 +41,16 @@ export class NotificationsRepository {
     };
   }
 
-  async createNotification(organizationId: string, content: string) {
+  async createNotification(
+    organizationId: string,
+    content: string,
+    adminOnly = false
+  ) {
     await this._notifications.model.notifications.create({
       data: {
         organizationId,
         content,
+        adminOnly,
       },
     });
   }
@@ -49,6 +59,7 @@ export class NotificationsRepository {
     return this._notifications.model.notifications.findMany({
       where: {
         organizationId,
+        adminOnly: false,
         createdAt: {
           gte: new Date(since),
         },
@@ -62,6 +73,7 @@ export class NotificationsRepository {
 
     const where = {
       organizationId,
+      adminOnly: false,
       deletedAt: null as Date | null,
     };
 
@@ -92,7 +104,11 @@ export class NotificationsRepository {
     };
   }
 
-  async getNotifications(organizationId: string, userId: string) {
+  async getNotifications(
+    organizationId: string,
+    userId: string,
+    isAdmin: boolean
+  ) {
     const { lastReadNotifications } = (await this.getLastReadNotification(
       userId
     ))!;
@@ -115,6 +131,7 @@ export class NotificationsRepository {
         take: 10,
         where: {
           organizationId,
+          ...(isAdmin ? {} : { adminOnly: false }),
         },
         select: {
           createdAt: true,

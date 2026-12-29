@@ -17,10 +17,11 @@ export class NotificationService {
     private _temporalService: TemporalService
   ) {}
 
-  getMainPageCount(organizationId: string, userId: string) {
+  getMainPageCount(organizationId: string, userId: string, isAdmin: boolean) {
     return this._notificationRepository.getMainPageCount(
       organizationId,
-      userId
+      userId,
+      isAdmin
     );
   }
 
@@ -31,10 +32,11 @@ export class NotificationService {
     );
   }
 
-  getNotifications(organizationId: string, userId: string) {
+  getNotifications(organizationId: string, userId: string, isAdmin: boolean) {
     return this._notificationRepository.getNotifications(
       organizationId,
-      userId
+      userId,
+      isAdmin
     );
   }
 
@@ -85,6 +87,15 @@ export class NotificationService {
     await this.sendEmailsToOrg(orgId, subject, message, type);
   }
 
+  // Only the admins of the workspace see it, and it stays out of the public API
+  adminNotification(orgId: string, message: string) {
+    return this._notificationRepository.createNotification(
+      orgId,
+      message,
+      true
+    );
+  }
+
   async sendEmailsToOrg(
     orgId: string,
     subject: string,
@@ -109,6 +120,11 @@ export class NotificationService {
 
   async sendEmail(to: string, subject: string, html: string, replyTo?: string) {
     await this._emailService.sendEmail(to, subject, html, 'top', replyTo);
+  }
+
+  // Without Temporal and the orchestrator, for when those may be down
+  async sendEmailSync(to: string, subject: string, html: string) {
+    await this._emailService.sendEmailSync(to, subject, html);
   }
 
   hasEmailProvider() {
