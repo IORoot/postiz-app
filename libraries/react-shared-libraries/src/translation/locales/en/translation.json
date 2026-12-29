@@ -1023,5 +1023,21 @@
   "editor_import_presets": "Imported {{count}} presets",
   "editor_import_presets_brand": "Imported {{count}} presets and the brand kit",
   "editor_import_failed": "This file is not a Postiz editor export",
-  "editor_storage_full": "Could not save in this browser, the storage may be full"
+  "editor_storage_full": "Could not save in this browser, the storage may be full",
+  "system_status": "Status",
+  "system_status_unreachable": "Postiz cannot reach its backend, so the status is not known. Check that the Postiz container is running. This page keeps trying every 30 seconds.",
+  "system_status_all_ok": "Everything is running",
+  "system_status_attention": "Needs attention: {{names}}",
+  "system_status_unknown_some": "Could not check: {{names}}",
+  "system_status_services": "Services",
+  "system_status_database": "Database",
+  "system_status_redis": "Redis",
+  "system_status_temporal": "Temporal",
+  "system_status_orchestrator": "Orchestrator",
+  "system_status_workers": "Platform workers",
+  "system_status_worker": "Platform worker: {{platform}}",
+  "system_status_ok": "OK",
+  "system_status_problem": "Problem",
+  "system_status_unknown": "Unknown",
+  "system_status_last_seen": "Last seen"
 }

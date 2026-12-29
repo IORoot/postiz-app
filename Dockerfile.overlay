@@ -206,6 +206,16 @@ COPY libraries/nestjs-libraries/src/database/prisma/errors/errors.service.ts \
      /app/libraries/nestjs-libraries/src/database/prisma/errors/errors.service.ts
 COPY libraries/nestjs-libraries/src/dtos/errors/error-log.dto.ts \
      /app/libraries/nestjs-libraries/src/dtos/errors/error-log.dto.ts
+COPY libraries/nestjs-libraries/src/database/prisma/system-status/system-status.repository.ts \
+     /app/libraries/nestjs-libraries/src/database/prisma/system-status/system-status.repository.ts
+COPY libraries/nestjs-libraries/src/database/prisma/system-status/system-status.service.ts \
+     /app/libraries/nestjs-libraries/src/database/prisma/system-status/system-status.service.ts
+COPY libraries/nestjs-libraries/src/dtos/system-status \
+     /app/libraries/nestjs-libraries/src/dtos/system-status
+COPY apps/backend/src/api/routes/system-status.controller.ts \
+     /app/apps/backend/src/api/routes/system-status.controller.ts
+COPY apps/frontend/src/components/settings/system-status.component.tsx \
+     /app/apps/frontend/src/components/settings/system-status.component.tsx
 COPY apps/frontend/src/components/settings/cleanup.component.tsx \
      /app/apps/frontend/src/components/settings/cleanup.component.tsx
 COPY apps/frontend/src/components/layout/settings.component.tsx \

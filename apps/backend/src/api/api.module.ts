@@ -20,6 +20,7 @@ import { PostsController } from '@gitroom/backend/api/routes/posts.controller';
 import { PipelinesController } from '@gitroom/backend/api/routes/pipelines.controller';
 import { MediaController } from '@gitroom/backend/api/routes/media.controller';
 import { CleanupController } from '@gitroom/backend/api/routes/cleanup.controller';
+import { SystemStatusController } from '@gitroom/backend/api/routes/system-status.controller';
 import { ErrorLogController } from '@gitroom/backend/api/routes/error-log.controller';
 import { ClippingController } from '@gitroom/backend/api/routes/clipping.controller';
 import { MediaWidgetController } from '@gitroom/backend/api/routes/media.widget.controller';
@@ -71,6 +72,7 @@ const authenticatedController = [
   PipelinesController,
   MediaController,
   CleanupController,
+  SystemStatusController,
   ErrorLogController,
   ClippingController,
   BillingController,
