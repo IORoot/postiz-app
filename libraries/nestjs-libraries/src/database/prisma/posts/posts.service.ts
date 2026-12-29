@@ -41,10 +41,11 @@ import {
   minifyPostsList,
   minifyPosts,
 } from '@gitroom/helpers/utils/posts.list.minify';
-import axios from 'axios';
+import { getSsrfSafeAxios } from '@gitroom/nestjs-libraries/dtos/webhooks/ssrf.safe.dispatcher';
 import sharp from 'sharp';
 import { UploadFactory } from '@gitroom/nestjs-libraries/upload/upload.factory';
 import { Readable } from 'stream';
+import { resolve, sep } from 'path';
 import { OpenaiService } from '@gitroom/nestjs-libraries/openai/openai.service';
 dayjs.extend(utc);
 import * as Sentry from '@sentry/nestjs';
@@ -439,7 +440,7 @@ export class PostsService {
             post.integration.id
           );
 
-          if (!integration) {
+          if (!integration || integration.deletedAt) {
             throw new BadRequestException(
               `Integration with id ${post.integration.id} not found`
             );
@@ -633,6 +634,7 @@ export class PostsService {
             })
           )
         )
+          .filter((m) => this.isAllowedMediaPath(m?.path))
           .map((m) => {
             return {
               ...m,
@@ -657,7 +659,9 @@ export class PostsService {
 
             if (hasExtension(m.path, 'png')) {
               imageUpdateNeeded = true;
-              const response = await axios.get(m.url, {
+              // the media url is user-influenced, so it goes through the same
+              // SSRF-safe client as the providers' media reads
+              const response = await getSsrfSafeAxios().get(m.url, {
                 responseType: 'arraybuffer',
               });
 
@@ -712,8 +716,28 @@ export class PostsService {
 
       return getImageList;
     } catch (err: any) {
-      return imagesList;
+      return (imagesList || []).filter((m) =>
+        this.isAllowedMediaPath(m?.path)
+      );
     }
+  }
+
+  // a media path that isn't a remote url is read straight from the worker's
+  // disk, so it has to resolve inside UPLOAD_DIRECTORY
+  private isAllowedMediaPath(path: unknown) {
+    if (typeof path !== 'string' || /^https?:\/\//.test(path)) {
+      return true;
+    }
+
+    // containing "http" anywhere skips the UPLOAD_DIRECTORY prefix, and the
+    // providers would then read it relative to the working directory
+    if (path.indexOf('http') > -1) {
+      return false;
+    }
+
+    const base = resolve(String(process.env.UPLOAD_DIRECTORY));
+    const filePath = resolve(process.env.UPLOAD_DIRECTORY + path);
+    return filePath.startsWith(base + sep);
   }
 
   async getPostGroupDebugExport(orgId: string, group: string) {
@@ -909,15 +933,24 @@ export class PostsService {
       e.replace('(post:', '').replace(')', '')
     );
     const urls = await this._postRepository.getPostUrls(orgId, ids);
-    const newPlainText = ids.reduce((acc, value) => {
-      const findUrl = urls?.find?.((u) => u.id === value)?.releaseURL || '';
-      return acc.replace(
-        new RegExp(`\\(post:${value}\\)`, 'g'),
-        findUrl.split(',')[0]
-      );
-    }, plainText);
+    const replaceTags = (text: string, escape = (url: string) => url) =>
+      ids.reduce((acc, value) => {
+        const findUrl = urls?.find?.((u) => u.id === value)?.releaseURL || '';
+        return acc.replace(new RegExp(`\\(post:${value}\\)`, 'g'), () =>
+          escape(findUrl.split(',')[0])
+        );
+      }, text);
 
-    return this.updateTags(orgId, JSON.parse(newPlainText) as Post[]);
+    // the release url is whatever the platform answered, so it only goes where
+    // a tag is written, the content and the settings (escaped for their json),
+    // and never into the media list, which was validated before this runs
+    return post.map((p) => ({
+      ...p,
+      content: p.content && replaceTags(p.content),
+      settings:
+        p.settings &&
+        replaceTags(p.settings, (url) => JSON.stringify(url).slice(1, -1)),
+    }));
   }
 
   public async checkInternalPlug(
@@ -1029,7 +1062,7 @@ export class PostsService {
       group
     );
 
-    return { error: true };
+    return post?.id ? { id: post.id } : { error: true };
   }
 
   // Runs `handler` for each requested post of the organization and collects
@@ -1230,7 +1263,7 @@ export class PostsService {
           post?.integration?.id
         );
 
-        if (!integration) {
+        if (!integration || integration.deletedAt) {
           throw new BadRequestException(
             `Integration with id ${post?.integration?.id} not found`
           );
@@ -1326,35 +1359,6 @@ export class PostsService {
     return '';
   }
 
-  // A schedule-type save targeting an already-PUBLISHED post republishes it to
-  // the platform: require the explicit `republish` opt-in instead. The message
-  // doubles as the confirmation dialog for API/MCP automation.
-  private guardAgainstRepublish(
-    post: {
-      state: State;
-      publishDate: Date;
-      integration?: { providerIdentifier: string };
-    } | null,
-    source: 'createPost' | 'changeDate'
-  ) {
-    if (post?.state !== 'PUBLISHED') {
-      return;
-    }
-
-    const howToUpdate =
-      source === 'createPost' ? `use type 'update'` : `use action 'update'`;
-
-    throw new BadRequestException(
-      `This post was already published on ${dayjs
-        .utc(post.publishDate)
-        .format(
-          'YYYY-MM-DD HH:mm'
-        )} UTC. Saving it this way would publish it again to ${
-        post.integration?.providerIdentifier || 'the channel'
-      }. To edit without republishing, ${howToUpdate}. To intentionally publish again, pass republish: true.`
-    );
-  }
-
   async createPost(
     orgId: string,
     body: CreatePostDto,
@@ -1365,6 +1369,20 @@ export class PostsService {
     const batchId = uuidv4();
     let publishedPipelineItemIdToDetach: string | undefined;
     for (const post of body.posts) {
+      // the posts to update can't belong to another organization, an id that
+      // doesn't exist yet is a new post (the editor makes one for every post)
+      const postIds = [
+        ...new Set((post.value || []).map((p) => p.id).filter(Boolean)),
+      ];
+      if (
+        postIds.length &&
+        (await this._postRepository.countPostsOfOtherOrganizations(
+          orgId,
+          postIds
+        ))
+      ) {
+        throw new NotFoundException('Post not found');
+      }
       const queuedPipelineItem = post.group
         ? await this._postRepository.getPipelineQueueItemForGroup(
             orgId,
@@ -1388,16 +1406,6 @@ export class PostsService {
         !pipelineQueueItem.deletedAt
       ) {
         publishedPipelineItemIdToDetach = pipelineQueueItem.id;
-      }
-      if (
-        (body.type === 'schedule' || body.type === 'now') &&
-        !body.republish &&
-        post.value?.[0]?.id
-      ) {
-        this.guardAgainstRepublish(
-          await this._postRepository.getPostById(post.value[0].id, orgId),
-          'createPost'
-        );
       }
       const provider = this._integrationManager.getSocialIntegration(
         (post.settings as any)?.__type
@@ -1683,13 +1691,15 @@ export class PostsService {
     orgId: string,
     id: string,
     date: string,
-    action: 'schedule' | 'update' = 'schedule',
-    republish = false
+    action: 'schedule' | 'update' = 'schedule'
   ) {
     const getPostById = await this._postRepository.getPostById(id, orgId);
+    const queued = getPostById.state === 'QUEUE';
 
-    if (action === 'schedule' && !republish) {
-      this.guardAgainstRepublish(getPostById, 'changeDate');
+    if (queued && action !== 'schedule' && dayjs(date).isBefore(dayjs())) {
+      throw new BadRequestException(
+        'A scheduled post cannot be moved to a date that already passed'
+      );
     }
 
     // schedule: Set status to QUEUE and change date (reschedule the post)
@@ -1702,7 +1712,8 @@ export class PostsService {
       action
     );
 
-    if (action === 'schedule') {
+    // A scheduled post always waits for its new date
+    if (action === 'schedule' || queued) {
       try {
         await this.startWorkflow(
           getPostById.integration.providerIdentifier
@@ -1905,9 +1916,10 @@ export class PostsService {
     previewId: string,
     body: CreatePublicCommentDto,
     userId: string | null,
-    ip: string
+    ip: string,
+    orgId?: string
   ) {
-    const posts = await this.getPostsRecursively(previewId, false);
+    const posts = await this.getPostsRecursively(previewId, false, orgId);
     if (!posts.length) {
       throw new NotFoundException('Post not found');
     }

@@ -72,6 +72,26 @@ export class OrganizationService {
     return !!superAdmin && !privilegedOther;
   }
 
+  // Admins see the API key, except in an organization of a platform super
+  // admin: once no other admin is left that key becomes the super-admin API
+  // (every organization), and an admin who copied it would keep it after
+  // leaving
+  async canSeeApiKey(
+    orgId: string,
+    isSuperAdmin: boolean,
+    role: 'USER' | 'ADMIN' | 'SUPERADMIN'
+  ) {
+    if (role !== 'SUPERADMIN' && role !== 'ADMIN') {
+      return false;
+    }
+
+    if (isSuperAdmin || role === 'SUPERADMIN') {
+      return true;
+    }
+
+    return !(await this._organizationRepository.getSuperAdminUser(orgId));
+  }
+
   getUserOrg(id: string) {
     return this._organizationRepository.getUserOrg(id);
   }
@@ -103,6 +123,7 @@ export class OrganizationService {
   async inviteTeamMember(org: Organization, user: User, body: AddTeamMemberDto) {
     const timeLimit = dayjs().add(2, 'day').format('YYYY-MM-DD HH:mm:ss');
     const id = makeId(5);
+    // only the invite fields, the body can carry undeclared properties
     const url =
       process.env.FRONTEND_URL +
       `/?org=${AuthService.signJWT({

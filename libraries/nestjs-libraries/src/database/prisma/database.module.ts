@@ -20,6 +20,7 @@ import { SystemStatusRepository } from '@gitroom/nestjs-libraries/database/prism
 import { SystemStatusService } from '@gitroom/nestjs-libraries/database/prisma/system-status/system-status.service';
 import { NotificationsRepository } from '@gitroom/nestjs-libraries/database/prisma/notifications/notifications.repository';
 import { EmailService } from '@gitroom/nestjs-libraries/services/email.service';
+import { EncryptionService } from '@gitroom/nestjs-libraries/services/encryption.service';
 import { StripeService } from '@gitroom/nestjs-libraries/services/stripe.service';
 import { PaymentService } from '@gitroom/nestjs-libraries/services/payment/payment.service';
 import { PaymentProviderManager } from '@gitroom/nestjs-libraries/services/payment/payment.provider.manager';
@@ -108,6 +109,7 @@ import { PipelineManager } from '@gitroom/nestjs-libraries/database/prisma/pipel
     ClippingRepository,
     FalService,
     EmailService,
+    EncryptionService,
     TrackService,
     ShortLinkService,
     SetsService,

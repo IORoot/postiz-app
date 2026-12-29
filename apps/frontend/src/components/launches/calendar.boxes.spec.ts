@@ -226,7 +226,7 @@ describe('moveRequests', () => {
         posts: [published],
         url: '/posts/1/date',
         method: 'PUT',
-        body: { date, action: 'schedule', republish: true },
+        body: { date, action: 'schedule' },
       },
       {
         posts: [waiting],

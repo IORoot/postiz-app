@@ -144,7 +144,7 @@ export class SystemStatusRepository {
     });
     return posts.map((post) => ({
       ...post,
-      error: curatedPostError(post.error),
+      error: curatedPostError(post.error, post.integration),
     }));
   }
 

@@ -13,6 +13,7 @@ import { useVariables } from '@gitroom/react/helpers/variable.context';
 import { useToaster } from '@gitroom/react/toaster/toaster';
 import clsx from 'clsx';
 import dayjs from 'dayjs';
+import { newDayjs } from '@gitroom/frontend/components/layout/set.timezone';
 import {
   PreviewComment,
   usePreviewComments,
@@ -129,7 +130,9 @@ const CommentComposer: FC<{
   const toast = useToaster();
   const modals = useModals();
   const { recaptchaSiteKey } = useVariables();
-  const { previewId, pending, setPending, mutate } = usePreviewComments();
+  const { previewId, organizationId, pending, setPending, mutate } =
+    usePreviewComments();
+  const isMember = !!user?.id && user?.orgId === organizationId;
   const [loading, setLoading] = useState(false);
   const form = useForm({ values: { content: '' } });
   const anchor = parentId ? null : pending;
@@ -166,7 +169,7 @@ const CommentComposer: FC<{
 
       let displayName: string | undefined;
       let recaptchaToken: string | undefined;
-      if (!user?.id) {
+      if (!isMember) {
         const name = await askForName();
         if (!name) {
           return;
@@ -191,7 +194,7 @@ const CommentComposer: FC<{
       setLoading(true);
       try {
         const response = await fetch(
-          user?.id
+          isMember
             ? `/posts/${previewId}/comments`
             : `/public/posts/${previewId}/comments`,
           {
@@ -233,7 +236,7 @@ const CommentComposer: FC<{
         setLoading(false);
       }
     },
-    [user?.id, recaptchaSiteKey, previewId, parentId, anchor, askForName]
+    [isMember, recaptchaSiteKey, previewId, parentId, anchor, askForName]
   );
 
   return (
@@ -313,7 +316,7 @@ const CommentBody: FC<{ comment: PreviewComment }> = ({ comment }) => {
       </div>
       <div className="text-[12px] text-textItemBlur">
         {comment.name || t('reviewer', 'Reviewer')} ·{' '}
-        {dayjs(comment.createdAt).format('MMM D, YYYY HH:mm')}
+        {newDayjs(comment.createdAt).format('MMM D, YYYY HH:mm')}
       </div>
     </div>
   );

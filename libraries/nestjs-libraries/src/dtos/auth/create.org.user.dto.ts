@@ -1,6 +1,7 @@
 import {
   IsDefined,
   IsEmail,
+  IsIn,
   IsString,
   MaxLength,
   MinLength,
@@ -13,10 +14,20 @@ export class CreateOrgUserDto {
   @MinLength(3)
   @MaxLength(64)
   @IsDefined()
-  @ValidateIf((o) => !o.providerToken)
+  // an email sign-up always has its own password and address, whatever
+  // else the body carries
+  @ValidateIf((o) => o.provider === 'LOCAL' || !o.providerToken)
   password: string;
 
-  @IsString()
+  @IsIn([
+    'LOCAL',
+    'GITHUB',
+    'GOOGLE',
+    'APPLE',
+    'FARCASTER',
+    'WALLET',
+    'GENERIC',
+  ])
   @IsDefined()
   provider: Provider;
 
@@ -27,7 +38,7 @@ export class CreateOrgUserDto {
 
   @IsEmail()
   @IsDefined()
-  @ValidateIf((o) => !o.providerToken)
+  @ValidateIf((o) => o.provider === 'LOCAL' || !o.providerToken)
   email: string;
 
   @IsString()
@@ -37,4 +48,8 @@ export class CreateOrgUserDto {
   company: string;
 
   datafast_visitor_id: string;
+
+  // Click ids of attribution tools (LeadJourney, ...) by the URL parameter
+  // the app kept them from, checked by AttributionService
+  attribution?: Record<string, string>;
 }

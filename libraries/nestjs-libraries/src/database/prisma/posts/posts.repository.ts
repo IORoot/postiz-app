@@ -4,6 +4,7 @@ import { Post as PostBody } from '@gitroom/nestjs-libraries/dtos/posts/create.po
 import {
   APPROVED_SUBMIT_FOR_ORDER,
   CreationMethod,
+  Integration,
   Post,
   State,
 } from '@prisma/client';
@@ -15,9 +16,14 @@ import weekOfYear from 'dayjs/plugin/weekOfYear';
 import isSameOrAfter from 'dayjs/plugin/isSameOrAfter';
 import utc from 'dayjs/plugin/utc';
 import { v4 as uuidv4 } from 'uuid';
+import { capitalize } from 'lodash';
 import { CreateTagDto } from '@gitroom/nestjs-libraries/dtos/posts/create.tag.dto';
 import { calendarThumbnail } from '@gitroom/helpers/utils/posts.list.minify';
 import { shapeWebhookPosts } from '@gitroom/nestjs-libraries/database/prisma/posts/webhook.payload';
+import {
+  EncryptionService,
+  integrationEncryptedFields,
+} from '@gitroom/nestjs-libraries/services/encryption.service';
 
 dayjs.extend(isoWeek);
 dayjs.extend(weekOfYear);
@@ -29,19 +35,55 @@ dayjs.extend(utc);
 // bad_body failures whose message came from a provider handleErrors
 // mapping or a hand-written provider throw (unmapped API responses carry
 // the 'Unknown Error' placeholder instead). Internal debug strings (e.g.
-// 'Refresh channel needed') and unmapped failures come out as null.
-export const curatedPostError = (error?: string | null): string | null => {
+// 'No Post') and unmapped failures come out as null, except the two
+// unconfirmed-post strings and timeouts, which get the notification's text,
+// and the reconnect / disabled channel stops, which get a fixed text.
+export const curatedPostError = (
+  error?: string | null,
+  integration?: { providerIdentifier: string; name: string }
+): string | null => {
   if (!error) {
     return null;
   }
+  // the post may be live, but the platform never gave a final status
+  const unconfirmed = `Your post was sent to ${capitalize(
+    integration?.providerIdentifier
+  )}, but we couldn't confirm it was published. Please check your ${
+    integration?.name
+  } account before posting again to avoid duplicates.`;
+  if (
+    error === 'Could not confirm the post status' ||
+    error === 'Could not publish after several attempts'
+  ) {
+    return unconfirmed;
+  }
+  const reconnect = `We couldn't post to ${capitalize(
+    integration?.providerIdentifier
+  )} because your ${
+    integration?.name
+  } channel needs to be reconnected.`;
+  if (error === 'Refresh channel needed') {
+    return reconnect;
+  }
+  if (error === 'Channel disabled') {
+    return `We couldn't post to ${capitalize(
+      integration?.providerIdentifier
+    )} because your ${integration?.name} channel is disabled.`;
+  }
   try {
     const parsed = JSON.parse(error);
+    if (parsed?.failure?.cause?.timeoutFailureInfo) {
+      return unconfirmed;
+    }
     const [type, message] = parsed?.cause?.failure?.message
       ? [parsed?.cause?.type, parsed?.cause?.failure?.message]
       : [
           parsed?.failure?.cause?.applicationFailureInfo?.type,
           parsed?.failure?.cause?.message,
         ];
+    if (type === 'refresh_token') {
+      return reconnect;
+    }
     return type === 'bad_body' && message && message !== 'Unknown Error'
       ? message
       : null;
@@ -58,8 +100,26 @@ export class PostsRepository {
     private _comments: PrismaRepository<'comments'>,
     private _tags: PrismaRepository<'tags'>,
     private _tagsPosts: PrismaRepository<'tagsPosts'>,
-    private _errors: PrismaRepository<'errors'>
+    private _errors: PrismaRepository<'errors'>,
+    private _encryptionService: EncryptionService
   ) {}
+
+  // A post that was loaded with its whole channel carries the tokens of the
+  // channel the way they are stored, so they are decrypted like in the
+  // integration repository
+  private async decryptIntegration<T extends { integration?: Integration | null }>(
+    post: T | null
+  ) {
+    return post?.integration
+      ? {
+          ...post,
+          integration: await this._encryptionService.decryptFields(
+            post.integration,
+            integrationEncryptedFields
+          ),
+        }
+      : post;
+  }
 
   searchForMissingThreeHoursPosts() {
     return this._post.model.post.findMany({
@@ -259,33 +319,49 @@ export class PostsRepository {
       },
     });
 
-    return list
-      .map(({ image, ...post }) => ({
-        ...post,
+    // This runs on the request thread, so keep it linear: push into one array
+    // (spreading the accumulator on every post was quadratic and blocked the
+    // event loop for seconds on large orgs), and expand repeating posts only
+    // inside [startDate, endDate] instead of from their first publish date.
+    const rangeStart = dayjs.utc(startDate);
+    const rangeEnd = dayjs.utc(endDate);
+    const result: any[] = [];
+
+    for (const { image, ...row } of list) {
+      const post = {
+        ...row,
         ...(options?.calendar ? calendarThumbnail(image) : {}),
-        error: curatedPostError(post.error),
-      }))
-      .reduce((all, post) => {
-      if (!post.intervalInDays) {
-        return [...all, post];
+        // the stored error stays on the row after a retry succeeds
+        error:
+          row.state === 'ERROR'
+            ? curatedPostError(row.error, row.integration)
+            : null,
+      };
+      if (!post.intervalInDays || post.intervalInDays < 1) {
+        result.push(post);
+        continue;
       }
 
-      const addMorePosts = [];
-      let startingDate = dayjs.utc(post.publishDate);
-      while (dayjs.utc(endDate).isSameOrAfter(startingDate)) {
-        if (dayjs(startingDate).isSameOrAfter(dayjs.utc(post.publishDate))) {
-          addMorePosts.push({
-            ...post,
-            publishDate: startingDate.toDate(),
-            actualDate: post.publishDate,
-          });
-        }
-
-        startingDate = startingDate.add(post.intervalInDays, 'days');
+      const firstDate = dayjs.utc(post.publishDate);
+      let occurrence = firstDate;
+      if (rangeStart.isAfter(firstDate)) {
+        const skip = Math.ceil(
+          rangeStart.diff(firstDate, 'day', true) / post.intervalInDays
+        );
+        occurrence = firstDate.add(skip * post.intervalInDays, 'day');
       }
 
-      return [...all, ...addMorePosts];
-    }, [] as any[]);
+      while (!occurrence.isAfter(rangeEnd)) {
+        result.push({
+          ...post,
+          publishDate: occurrence.toDate(),
+          actualDate: post.publishDate,
+        });
+        occurrence = occurrence.add(post.intervalInDays, 'day');
+      }
+    }
+
+    return result;
   }
 
   // Only what the year overview counts: the date and the pipeline of the post.
@@ -436,7 +512,10 @@ export class PostsRepository {
     return posts.map(({ image, ...post }) => ({
       ...post,
       ...calendarThumbnail(image),
-      error: curatedPostError(post.error),
+      error:
+        post.state === 'ERROR'
+          ? curatedPostError(post.error, post.integration)
+          : null,
     }));
   }
 
@@ -485,7 +564,10 @@ export class PostsRepository {
       posts: posts.map(({ image, ...post }) => ({
         ...post,
         ...calendarThumbnail(image),
-        error: curatedPostError(post.error),
+        error:
+        post.state === 'ERROR'
+          ? curatedPostError(post.error, post.integration)
+          : null,
       })),
       total,
       page,
@@ -533,8 +615,8 @@ export class PostsRepository {
     });
   }
 
-  getPostsByGroup(orgId: string, group: string) {
-    return this._post.model.post.findMany({
+  async getPostsByGroup(orgId: string, group: string) {
+    const posts = await this._post.model.post.findMany({
       where: {
         group,
         ...(orgId ? { organizationId: orgId } : {}),
@@ -554,6 +636,8 @@ export class PostsRepository {
         },
       },
     });
+
+    return Promise.all(posts.map((p) => this.decryptIntegration(p)));
   }
 
   // the posts of the other channels in the batch, without the given group
@@ -593,13 +677,13 @@ export class PostsRepository {
     });
   }
 
-  getPost(
+  async getPost(
     id: string,
     includeIntegration = false,
     orgId?: string,
     isFirst?: boolean
   ) {
-    return this._post.model.post.findUnique({
+    const post = await this._post.model.post.findUnique({
       where: {
         id,
         ...(orgId ? { organizationId: orgId } : {}),
@@ -624,6 +708,8 @@ export class PostsRepository {
         childrenPost: true,
       },
     });
+
+    return this.decryptIntegration(post);
   }
 
   updatePost(id: string, postId: string, releaseURL: string) {
@@ -767,6 +853,19 @@ export class PostsRepository {
             state: 'PUBLISHED',
           },
         ],
+      },
+    });
+  }
+
+  countPostsOfOtherOrganizations(orgId: string, ids: string[]) {
+    return this._post.model.post.count({
+      where: {
+        organizationId: {
+          not: orgId,
+        },
+        id: {
+          in: ids,
+        },
       },
     });
   }
@@ -932,6 +1031,7 @@ export class PostsRepository {
       ? (
           await this._post.model.post.findFirst({
             where: {
+              organizationId: orgId,
               group: body.group,
               deletedAt: null,
               parentPostId: null,
@@ -946,6 +1046,7 @@ export class PostsRepository {
     if (body.group && !keepGroup) {
       await this._post.model.post.updateMany({
         where: {
+          organizationId: orgId,
           group: body.group,
           deletedAt: null,
         },
@@ -961,6 +1062,7 @@ export class PostsRepository {
     if (body.group && keepGroup) {
       await this._post.model.post.updateMany({
         where: {
+          organizationId: orgId,
           group: body.group,
           deletedAt: null,
           integrationId: body.integration.id,
@@ -1012,8 +1114,8 @@ export class PostsRepository {
     });
   }
 
-  getPostById(id: string, org?: string) {
-    return this._post.model.post.findUnique({
+  async getPostById(id: string, org?: string) {
+    const post = await this._post.model.post.findUnique({
       where: {
         id,
         ...(org ? { organizationId: org } : {}),
@@ -1038,6 +1140,8 @@ export class PostsRepository {
         },
       },
     });
+
+    return this.decryptIntegration(post);
   }
 
   private get postTimelineSelect() {
@@ -1273,6 +1377,7 @@ export class PostsRepository {
     return this._tags.model.tags.update({
       where: {
         id,
+        orgId,
       },
       data: {
         name: body.name,
