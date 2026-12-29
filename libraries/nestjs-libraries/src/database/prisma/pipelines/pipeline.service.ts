@@ -50,7 +50,8 @@ export class PipelineService {
             pipeline.scheduleSlots,
             pipeline.timezone,
             now,
-            queueCount + 1
+            queueCount + 1,
+            pipeline.slotExecutions
           )
         : [];
       return {
@@ -115,7 +116,8 @@ export class PipelineService {
         pipeline.scheduleSlots,
         pipeline.timezone,
         now,
-        pipeline.queueItems.length
+        pipeline.queueItems.length,
+        pipeline.slotExecutions
       );
 
       return pipeline.queueItems.flatMap((item, index) => {
@@ -237,12 +239,14 @@ export class PipelineService {
     if (!pipeline) {
       throw new NotFoundException('Pipeline not found');
     }
+    const now = new Date();
     const slots = pipeline.active
       ? getUpcomingPipelineSlots(
           pipeline.scheduleSlots,
           pipeline.timezone,
-          new Date(),
-          pipeline.queueItems.length
+          now,
+          pipeline.queueItems.length,
+          pipeline.slotExecutions
         )
       : [];
     let slotIndex = 0;
@@ -269,7 +273,9 @@ export class PipelineService {
         error: item.error,
         posts: (item.posts || []).map((post) => this.toComposerPost(post)),
       })),
-      nextSlot: slots[0],
+      nextSlot: slots.length
+        ? getNextPipelineSlot(pipeline.scheduleSlots, pipeline.timezone, now)
+        : undefined,
       projections: pipeline.queueItems.map((item) => ({
         itemId: item.id,
         projectedFor: item.status === 'QUEUED' ? slots[slotIndex++] : undefined,
@@ -522,7 +528,8 @@ export class PipelineService {
           result.scheduleSlots,
           result.timezone,
           new Date(),
-          result.queuedCount
+          result.queuedCount,
+          result.slotExecutions
         )
       : [];
     const projectedFor = slots[result.queuedCount - 1];
@@ -579,7 +586,8 @@ export class PipelineService {
           result.scheduleSlots,
           result.timezone,
           new Date(),
-          result.queuedCount
+          result.queuedCount,
+          result.slotExecutions
         )
       : [];
     const projectedFor = slots[result.queuedCount - 1];

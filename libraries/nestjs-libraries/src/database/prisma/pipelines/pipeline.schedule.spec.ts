@@ -18,6 +18,7 @@ describe('getQueuedPipelinePostDates', () => {
         {
           timezone: 'UTC',
           scheduleSlots: everyDayAtMidnight,
+          slotExecutions: [],
           queueItems: [
             { id: 'item-1', posts: [{ id: 'post-1' }] },
             { id: 'item-2', posts: [{ id: 'post-2' }, { id: 'post-3' }] },
@@ -32,12 +33,35 @@ describe('getQueuedPipelinePostDates', () => {
     expect(dates.get('post-3')?.toISOString()).toBe('2026-06-03T00:00:00.000Z');
   });
 
+  it('skips a slot that already belongs to a claimed item', () => {
+    const dates = getQueuedPipelinePostDates(
+      [
+        {
+          timezone: 'Europe/London',
+          scheduleSlots: [{ dayOfWeek: 3, minuteOfDay: 12 * 60 }],
+          slotExecutions: [
+            { scheduledFor: new Date('2026-12-30T12:00:00.000Z') },
+          ],
+          queueItems: [
+            { posts: [{ id: 'post-1' }] },
+            { posts: [{ id: 'post-2' }] },
+          ],
+        },
+      ],
+      new Date('2026-12-29T15:30:00.000Z')
+    );
+
+    expect(dates.get('post-1')?.toISOString()).toBe('2027-01-06T12:00:00.000Z');
+    expect(dates.get('post-2')?.toISOString()).toBe('2027-01-13T12:00:00.000Z');
+  });
+
   it('projects nothing for a pipeline without schedule slots', () => {
     const dates = getQueuedPipelinePostDates(
       [
         {
           timezone: 'UTC',
           scheduleSlots: [],
+          slotExecutions: [],
           queueItems: [{ id: 'item-1', posts: [{ id: 'post-1' }] }],
         },
       ],

@@ -69,6 +69,14 @@ const pipelinePostSelect = {
   },
 } satisfies Prisma.PostSelect;
 
+// Slots the scheduler already recorded, whatever their status, are never
+// claimed again.
+const upcomingSlotExecutions = () =>
+  ({
+    where: { scheduledFor: { gt: new Date() } },
+    select: { scheduledFor: true },
+  } satisfies Prisma.Pipeline$slotExecutionsArgs);
+
 @Injectable()
 export class PipelineRepository {
   constructor(
@@ -89,6 +97,7 @@ export class PipelineRepository {
         scheduleSlots: {
           orderBy: [{ dayOfWeek: 'asc' }, { minuteOfDay: 'asc' }],
         },
+        slotExecutions: upcomingSlotExecutions(),
         _count: {
           select: {
             queueItems: { where: { status: 'QUEUED', deletedAt: null } },
@@ -109,6 +118,7 @@ export class PipelineRepository {
         scheduleSlots: {
           orderBy: [{ dayOfWeek: 'asc' }, { minuteOfDay: 'asc' }],
         },
+        slotExecutions: upcomingSlotExecutions(),
         queueItems: {
           where: { deletedAt: null },
           include: {
@@ -131,6 +141,7 @@ export class PipelineRepository {
         scheduleSlots: {
           orderBy: [{ dayOfWeek: 'asc' }, { minuteOfDay: 'asc' }],
         },
+        slotExecutions: upcomingSlotExecutions(),
         queueItems: {
           where: { status: 'QUEUED', deletedAt: null },
           include: {
@@ -769,6 +780,7 @@ export class PipelineRepository {
         timezone: string;
         active: boolean;
         scheduleSlots: { dayOfWeek: number; minuteOfDay: number }[];
+        slotExecutions: { scheduledFor: Date }[];
       }
     | null
     | false
@@ -806,6 +818,7 @@ export class PipelineRepository {
           scheduleSlots: {
             orderBy: [{ dayOfWeek: 'asc' }, { minuteOfDay: 'asc' }],
           },
+          slotExecutions: upcomingSlotExecutions(),
         },
       });
       if (!destination) {
@@ -829,6 +842,7 @@ export class PipelineRepository {
           timezone: destination.timezone,
           active: destination.active,
           scheduleSlots: destination.scheduleSlots,
+          slotExecutions: destination.slotExecutions,
         }
       );
     });
@@ -972,6 +986,7 @@ export class PipelineRepository {
               scheduleSlots: {
                 orderBy: [{ dayOfWeek: 'asc' }, { minuteOfDay: 'asc' }],
               },
+              slotExecutions: upcomingSlotExecutions(),
             },
           },
         },
@@ -1027,6 +1042,7 @@ export class PipelineRepository {
         timezone: item.pipeline.timezone,
         active: item.pipeline.active,
         scheduleSlots: item.pipeline.scheduleSlots,
+        slotExecutions: item.pipeline.slotExecutions,
       };
     });
   }
@@ -1185,6 +1201,7 @@ export class PipelineRepository {
       timezone: string;
       active: boolean;
       scheduleSlots: { dayOfWeek: number; minuteOfDay: number }[];
+      slotExecutions: { scheduledFor: Date }[];
     }
   ) {
     const sourcePosts = await tx.post.findMany({
@@ -1279,6 +1296,7 @@ export class PipelineRepository {
       timezone: destinationPipeline.timezone,
       active: destinationPipeline.active,
       scheduleSlots: destinationPipeline.scheduleSlots,
+      slotExecutions: destinationPipeline.slotExecutions,
     };
   }
 
