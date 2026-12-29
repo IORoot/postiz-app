@@ -1024,5 +1024,10 @@
   "editor_import_presets_brand": "Imported {{count}} presets and the brand kit",
   "editor_import_failed": "This file is not a Postiz editor export",
   "editor_storage_full": "Could not save in this browser, the storage may be full",
-  "post_publish_error": "An error occurred while publishing this post"
+  "post_publish_error": "An error occurred while publishing this post",
+  "connect_post": "Connect Post",
+  "delete_post_shared_channels": "These channels can only be deleted together: {{channels}}. Are you sure you want to delete this post from all of them?",
+  "channels_not_deleted": "Could not delete the post from",
+  "channels_not_moved": "These channels were not moved",
+  "other_channels_will_move": "The other channels of this post move to the new time."
 }
