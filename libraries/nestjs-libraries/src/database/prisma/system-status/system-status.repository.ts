@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaRepository } from '@gitroom/nestjs-libraries/database/prisma/prisma.service';
 import { curatedPostError } from '@gitroom/nestjs-libraries/database/prisma/posts/posts.repository';
-import { Prisma } from '@prisma/client';
+import { Prisma, Role } from '@prisma/client';
 import dayjs from 'dayjs';
 
 const statusPostSelect = {
@@ -26,11 +26,18 @@ const topLevelPosts = (org: string) => ({
   integration: { deletedAt: null as Date | null },
 });
 
+const activeChannel = {
+  deletedAt: null as Date | null,
+  disabled: false,
+  inBetweenSteps: false,
+};
+
 @Injectable()
 export class SystemStatusRepository {
   constructor(
     private _integration: PrismaRepository<'integration'>,
-    private _post: PrismaRepository<'post'>
+    private _post: PrismaRepository<'post'>,
+    private _organization: PrismaRepository<'organization'>
   ) {}
 
   // Every workspace when no org is given
@@ -38,14 +45,35 @@ export class SystemStatusRepository {
     const integrations = await this._integration.model.integration.findMany({
       where: {
         ...(org ? { organizationId: org } : {}),
-        deletedAt: null,
-        disabled: false,
-        inBetweenSteps: false,
+        ...activeChannel,
       },
       distinct: ['providerIdentifier'],
       select: { providerIdentifier: true },
     });
     return integrations.map((p) => p.providerIdentifier);
+  }
+
+  // Every workspace with an active channel, and the emails of its admins that
+  // want to hear about failures
+  async getAlertWorkspaces() {
+    const organizations = await this._organization.model.organization.findMany({
+      where: { deletedAt: null, Integration: { some: activeChannel } },
+      select: {
+        id: true,
+        users: {
+          where: {
+            disabled: false,
+            role: { in: [Role.SUPERADMIN, Role.ADMIN] },
+            user: { deletedAt: null, sendFailureEmails: true },
+          },
+          select: { user: { select: { email: true } } },
+        },
+      },
+    });
+    return organizations.map(({ id, users }) => ({
+      id,
+      emails: users.map(({ user }) => user.email),
+    }));
   }
 
   getLastPublishedPost(org: string) {

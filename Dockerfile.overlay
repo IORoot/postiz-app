@@ -214,6 +214,12 @@ COPY libraries/nestjs-libraries/src/dtos/system-status \
      /app/libraries/nestjs-libraries/src/dtos/system-status
 COPY apps/backend/src/api/routes/system-status.controller.ts \
      /app/apps/backend/src/api/routes/system-status.controller.ts
+COPY libraries/nestjs-libraries/src/database/prisma/notifications/notification.service.ts \
+     /app/libraries/nestjs-libraries/src/database/prisma/notifications/notification.service.ts
+COPY libraries/nestjs-libraries/src/database/prisma/notifications/notifications.repository.ts \
+     /app/libraries/nestjs-libraries/src/database/prisma/notifications/notifications.repository.ts
+COPY apps/backend/src/api/routes/notifications.controller.ts \
+     /app/apps/backend/src/api/routes/notifications.controller.ts
 COPY apps/backend/src/services/system-status.monitor.ts \
      /app/apps/backend/src/services/system-status.monitor.ts
 COPY apps/frontend/src/components/settings/system-status.component.tsx \

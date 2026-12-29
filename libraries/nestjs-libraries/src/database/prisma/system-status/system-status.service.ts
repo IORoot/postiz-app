@@ -3,7 +3,7 @@ import {
   Injectable,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { minBy, uniq } from 'lodash';
+import { capitalize, minBy, uniq } from 'lodash';
 import { TemporalService } from 'nestjs-temporal-core';
 import {
   Connection,
@@ -14,6 +14,7 @@ import { optionalTsToMs } from '@temporalio/common/lib/time';
 import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
 import { SystemStatusRepository } from '@gitroom/nestjs-libraries/database/prisma/system-status/system-status.repository';
 import { PipelineRepository } from '@gitroom/nestjs-libraries/database/prisma/pipelines/pipeline.repository';
+import { NotificationService } from '@gitroom/nestjs-libraries/database/prisma/notifications/notification.service';
 import { getQueuedPipelinePostDates } from '@gitroom/nestjs-libraries/database/prisma/pipelines/pipeline.schedule';
 import {
   isAlreadyStarted,
@@ -56,7 +57,8 @@ const MONITOR_LOCK_KEY = 'system-status:lock';
 // than a run can take, shorter than the minute between runs.
 const MONITOR_LOCK_MS = 50 * 1000;
 const PROBLEMS_KEY = 'system-status:problems';
-// A problem is over after 5 ok readings in a row, a minute apart. One is not
+const ALERT_AFTER_MS = 5 * 60 * 1000;
+// An alerted problem is over after 5 ok readings in a row, a minute apart. One is not
 // enough: a loop that starts a fresh history looks ok until its first check
 // fails, which takes the scheduler up to 2 minutes.
 // shortcut: a missed-post check that hangs can look ok for 10 minutes after its
@@ -67,10 +69,28 @@ export interface SystemProblem {
   firstSeen: string;
   // since the last problem reading
   okReadings: number;
+  // The admins were told. Without it, one ok reading ends the problem.
+  alerted?: boolean;
 }
 
 // By row key
 export type SystemProblems = Record<string, SystemProblem>;
+
+type AlertWorkspace = Awaited<
+  ReturnType<SystemStatusRepository['getAlertWorkspaces']>
+>[number];
+
+const ROW_NAMES: Record<string, string> = {
+  database: 'Database',
+  redis: 'Redis',
+  temporal: 'Temporal',
+  orchestrator: 'Orchestrator',
+  [SystemLoop.PIPELINE_SCHEDULER]: 'Pipeline scheduler',
+  [SystemLoop.MISSED_POSTS]: 'Missed-post check',
+};
+const nameOf = (key: string) =>
+  ROW_NAMES[key] ||
+  `Platform worker: ${capitalize(key.replace('worker:', ''))}`;
 
 type Failure =
   WorkflowExecutionDescription['raw']['pendingActivities'][number]['lastFailure'];
@@ -85,11 +105,14 @@ export class SystemStatusService {
   private _problems: SystemProblems = {};
   // Redis missed the last save, so the memory is newer
   private _unsaved = false;
+  // The last known ones, to email while the database is down
+  private _alertWorkspaces?: AlertWorkspace[];
 
   constructor(
     private _systemStatusRepository: SystemStatusRepository,
     private _temporalService: TemporalService,
-    private _pipelineRepository: PipelineRepository
+    private _pipelineRepository: PipelineRepository,
+    private _notificationService: NotificationService
   ) {}
 
   async getStatus(org: string): Promise<SystemStatusRow[]> {
@@ -110,8 +133,34 @@ export class SystemStatusService {
         return undefined;
       }
 
-      const { rows, stoppedLoops } = await this.checkSystem();
-      const problems = await this.trackProblems(rows);
+      const { rows, stoppedLoops, databaseUp } = await this.checkSystem();
+      if (databaseUp) {
+        this._alertWorkspaces =
+          (await this.attempt('alert workspaces', () =>
+            this._systemStatusRepository.getAlertWorkspaces()
+          )) || this._alertWorkspaces;
+      }
+      // Saved as alerted before sending: a crash can lose an alert, not repeat it.
+      // shortcut: while Redis is down every backend copy sends its own alerts,
+      // share the state through the database if several copies run.
+      const { problems, started, recovered } = await this.trackProblems(rows);
+      if (started.length) {
+        this.sendAlert(
+          `Postiz problem: ${started.map(({ key }) => nameOf(key)).join(', ')}`,
+          started
+            .map(({ key, reason }) => `${nameOf(key)}: ${reason}`)
+            .join('<br />'),
+          databaseUp
+        );
+      }
+      if (recovered.length) {
+        const names = recovered.map(nameOf).join(', ');
+        this.sendAlert(
+          `Postiz is working again: ${names}`,
+          `Working again: ${names}.`,
+          databaseUp
+        );
+      }
 
       // A loop is only known to be stopped when loops are on and Temporal is up
       if (rows.find((row) => row.key === 'orchestrator')?.state === 'ok') {
@@ -121,6 +170,39 @@ export class SystemStatusService {
     } catch (err) {
       console.error('The system status monitor failed:', err);
       return undefined;
+    }
+  }
+
+  // Not waited for, so a slow email server does not hold up the monitor
+  private sendAlert(subject: string, text: string, inApp: boolean) {
+    const workspaces = this._alertWorkspaces || [];
+    const message = `${text}<br />See ${process.env.FRONTEND_URL}/settings?tab=system_status`;
+
+    if (inApp) {
+      void this.sendEach(
+        workspaces.map(({ id }) => id),
+        (id) => this._notificationService.adminNotification(id, message)
+      );
+    }
+    if (this._notificationService.hasEmailProvider()) {
+      void this.sendEach(
+        uniq(workspaces.flatMap(({ emails }) => emails)),
+        (email) =>
+          this._notificationService.sendEmailSync(email, subject, message)
+      );
+    }
+  }
+
+  private async sendEach(
+    targets: string[],
+    send: (target: string) => Promise<void>
+  ) {
+    for (const target of targets) {
+      try {
+        await send(target);
+      } catch (err) {
+        console.error('Sending a system alert failed:', err);
+      }
     }
   }
 
@@ -146,7 +228,23 @@ export class SystemStatusService {
           JSON.parse((await ioRedis.get(PROBLEMS_KEY)) || 'null')
         );
     const problems: SystemProblems = { ...(stored || this._problems) };
-    const states = new Map(rows.map((row) => [row.key, row.state]));
+    const recovered: string[] = [];
+    // One cause, one alert: what depends on a part that is down waits for it.
+    // Temporal being down already makes those rows unknown.
+    const causeDown = rows.some(
+      ({ key, state }) =>
+        ['database', 'orchestrator'].includes(key) && state === 'problem'
+    );
+    const states = new Map(
+      rows.map(({ key, state }) => [
+        key,
+        causeDown &&
+        state === 'problem' &&
+        (key.startsWith('worker:') || key in LOOP_CHECKS)
+          ? 'unknown'
+          : state,
+      ])
+    );
 
     for (const [key, problem] of Object.entries(problems)) {
       // Without the database it is not known which platforms are connected
@@ -158,23 +256,37 @@ export class SystemStatusService {
       }
       const okReadings = state === 'ok' ? problem.okReadings + 1 : 0;
       // No row, or turned off: there is nothing left to be wrong
-      if (!state || state === 'off' || okReadings >= RECOVERED_AFTER) {
+      if (!state || state === 'off') {
         delete problems[key];
+      } else if (okReadings >= (problem.alerted ? RECOVERED_AFTER : 1)) {
+        delete problems[key];
+        if (problem.alerted) {
+          recovered.push(key);
+        }
       } else {
         problems[key] = { ...problem, okReadings };
       }
     }
-    for (const { key, state } of rows) {
-      if (state === 'problem' && !problems[key]) {
-        problems[key] = { firstSeen: new Date().toISOString(), okReadings: 0 };
-      }
+    const failing = rows.filter(({ key }) => states.get(key) === 'problem');
+    for (const { key } of failing) {
+      problems[key] ||= { firstSeen: new Date().toISOString(), okReadings: 0 };
+    }
+    // Until it is known who to tell, a problem stays due
+    const started = failing.filter(
+      ({ key }) =>
+        this._alertWorkspaces &&
+        !problems[key].alerted &&
+        Date.now() - Date.parse(problems[key].firstSeen) >= ALERT_AFTER_MS
+    );
+    for (const { key } of started) {
+      problems[key] = { ...problems[key], alerted: true };
     }
 
     this._problems = problems;
     this._unsaved = !(await this.redisCall('save problems', () =>
       ioRedis.set(PROBLEMS_KEY, JSON.stringify(problems))
     ));
-    return problems;
+    return { problems, started, recovered };
   }
 
   // Every row that is not about posts. Without an org, for all workspaces.
@@ -388,7 +500,7 @@ export class SystemStatusService {
       return {
         key,
         state: 'problem',
-        reason: `It is not running, so ${impact}. A superadmin can restart it here.${failed}`,
+        reason: `It is not running, so ${impact}. A superadmin can restart it in the Status tab.${failed}`,
         ...times,
       };
     }
@@ -412,7 +524,7 @@ export class SystemStatusService {
       return {
         key,
         state: 'problem',
-        reason: `It is running but has stopped checking, so ${impact}. A superadmin can restart it here.`,
+        reason: `It is running but has stopped checking, so ${impact}. A superadmin can restart it in the Status tab.`,
         ...times,
       };
     }

@@ -163,9 +163,20 @@ const setup = (
       }),
     },
   };
+  const getAlertWorkspaces = jest.fn().mockResolvedValue([
+    { id: ORG, emails: ['ann@example.com', 'bob@example.com'] },
+    { id: 'org-2', emails: ['ann@example.com'] },
+  ]);
+  const notifications = {
+    adminNotification: jest.fn().mockResolvedValue(undefined),
+    hasEmailProvider: jest.fn().mockReturnValue(true),
+    sendEmailSync: jest.fn().mockResolvedValue(undefined),
+  };
   const service = new SystemStatusService(
-    { getConnectedProviders } as any,
-    temporal as any
+    { getConnectedProviders, getAlertWorkspaces } as any,
+    temporal as any,
+    {} as any,
+    notifications as any
   );
   const status = async () => {
     const pending = service.getStatus(ORG);
@@ -190,6 +201,8 @@ const setup = (
     getConnectedProviders,
     getSystemInfo,
     describeTaskQueue,
+    getAlertWorkspaces,
+    notifications,
   };
 };
 
@@ -805,7 +818,7 @@ describe('SystemStatusService monitor', () => {
     });
   });
 
-  it('clears a problem after 5 ok readings in a row, not before', async () => {
+  it('clears an alerted problem after 5 ok readings in a row, not before', async () => {
     const { service, describeTaskQueue } = setup();
     const read = async (state: 'ok' | 'problem' | 'unknown') => {
       describeTaskQueue.mockImplementation(async ({ taskQueue }) => {
@@ -821,7 +834,9 @@ describe('SystemStatusService monitor', () => {
     };
     const firstSeen = '2026-12-29T12:00:00.000Z';
 
-    expect(await read('problem')).toBe(firstSeen);
+    for (let i = 0; i < 6; i++) {
+      expect(await read('problem')).toBe(firstSeen);
+    }
     for (let i = 0; i < 4; i++) {
       expect(await read('ok')).toBe(firstSeen);
     }
@@ -866,6 +881,10 @@ describe('SystemStatusService monitor', () => {
     const during = await minute(service);
     expect(during!.redis.firstSeen).toBe('2026-12-29T12:00:00.000Z');
     expect(start).toHaveBeenCalledTimes(2);
+    // long enough to be alerted, so one ok reading does not end it
+    for (let i = 0; i < 4; i++) {
+      await minute(service);
+    }
 
     redisUp();
     await minute(service);
@@ -887,6 +906,231 @@ describe('SystemStatusService monitor', () => {
     expect(redis.get).not.toHaveBeenCalled();
     expect(redis.set).not.toHaveBeenCalled();
   });
+
+  describe('alerts', () => {
+    const minutes = async (service: SystemStatusService, count: number) => {
+      for (let i = 0; i < count; i++) {
+        await minute(service);
+      }
+    };
+    // What the first workspace sees in the app
+    const inApp = ({ notifications }: ReturnType<typeof setup>) =>
+      notifications.adminNotification.mock.calls
+        .filter(([org]) => org === ORG)
+        .map(([, message]) => message);
+    const emails = ({ notifications }: ReturnType<typeof setup>) =>
+      notifications.sendEmailSync.mock.calls.map(([to, subject]) => [
+        to,
+        subject,
+      ]);
+    // Workers that poll at every check, but for the ones that are gone
+    const setWorkers = (
+      { describeTaskQueue }: ReturnType<typeof setup>,
+      ...gone: string[]
+    ) =>
+      describeTaskQueue.mockImplementation(async ({ taskQueue }) =>
+        gone.includes(taskQueue.name) ? pollersAt() : pollersAt(Date.now())
+      );
+    // Loops are off here: their fixed histories get old as the minutes pass
+    beforeEach(() => {
+      delete process.env.RUN_CRON;
+    });
+
+    it('alerts once after 5 minutes, and once on recovery', async () => {
+      const system = setup();
+      setWorkers(system, 'main');
+      await minutes(system.service, 5);
+      expect(inApp(system)).toEqual([]);
+
+      await minutes(system.service, 20);
+      expect(inApp(system)).toEqual([
+        expect.stringContaining('The orchestrator is not connected'),
+      ]);
+      expect(emails(system)).toEqual([
+        // an admin of two workspaces gets one email
+        ['ann@example.com', 'Postiz problem: Orchestrator'],
+        ['bob@example.com', 'Postiz problem: Orchestrator'],
+      ]);
+      expect(
+        system.notifications.adminNotification.mock.calls.map(([org]) => org)
+      ).toEqual([ORG, 'org-2']);
+
+      setWorkers(system);
+      await minutes(system.service, 20);
+      expect(inApp(system)).toEqual([
+        expect.anything(),
+        expect.stringContaining('Working again: Orchestrator'),
+      ]);
+      expect(emails(system).slice(2)).toEqual([
+        ['ann@example.com', 'Postiz is working again: Orchestrator'],
+        ['bob@example.com', 'Postiz is working again: Orchestrator'],
+      ]);
+    });
+
+    it('stays silent about a blip, also when it comes back', async () => {
+      const system = setup();
+      for (let i = 0; i < 4; i++) {
+        setWorkers(system, 'x');
+        await minutes(system.service, 3);
+        setWorkers(system);
+        await minutes(system.service, 1);
+      }
+
+      expect(inApp(system)).toEqual([]);
+    });
+
+    it('does not repeat an alert after a backend restart, and still tells the recovery', async () => {
+      const before = setup();
+      setWorkers(before, 'main');
+      await minutes(before.service, 7);
+      expect(inApp(before)).toHaveLength(1);
+
+      const after = setup();
+      setWorkers(after, 'main');
+      await minutes(after.service, 7);
+      expect(inApp(after)).toEqual([]);
+
+      setWorkers(after);
+      await minutes(after.service, 5);
+      expect(inApp(after)).toEqual([expect.stringContaining('Working again')]);
+    });
+
+    it('sends one alert when Temporal is down, without needing Temporal', async () => {
+      process.env.RUN_CRON = 'true';
+      const system = setup();
+      system.getSystemInfo.mockRejectedValue(new Error(SECRET));
+      await minutes(system.service, 10);
+
+      expect(inApp(system)).toEqual([
+        expect.stringContaining('Temporal is not responding'),
+      ]);
+      expect(emails(system)).toHaveLength(2);
+      expect(system.start).not.toHaveBeenCalled();
+      expect(JSON.stringify(system.notifications.sendEmailSync.mock.calls)).not
+        .toContain('db.internal');
+    });
+
+    it('sends one alert when the orchestrator takes the platform workers down with it', async () => {
+      const system = setup();
+      // seen a minute before the orchestrator
+      setWorkers(system, 'x');
+      await minutes(system.service, 1);
+      setWorkers(system, 'main', 'x', 'instagram');
+      await minutes(system.service, 10);
+
+      expect(inApp(system)).toEqual([
+        expect.stringContaining('The orchestrator is not connected'),
+      ]);
+    });
+
+    it('combines problems that start together, and names the platform', async () => {
+      const system = setup();
+      setWorkers(system, 'x', 'instagram');
+      await minutes(system.service, 6);
+
+      expect(inApp(system)).toHaveLength(1);
+      expect(emails(system)[0][1]).toBe(
+        'Postiz problem: Platform worker: Instagram, Platform worker: X'
+      );
+    });
+
+    it('does not call a disconnected platform a recovery', async () => {
+      const system = setup();
+      setWorkers(system, 'x');
+      await minutes(system.service, 6);
+      system.getConnectedProviders.mockResolvedValue(['instagram']);
+      await minutes(system.service, 10);
+
+      expect(inApp(system)).toHaveLength(1);
+    });
+
+    it('emails the last known admins while the database is down', async () => {
+      const system = setup();
+      setWorkers(system);
+      await minutes(system.service, 1);
+      system.getConnectedProviders.mockRejectedValue(new Error(SECRET));
+      system.getAlertWorkspaces.mockRejectedValue(new Error(SECRET));
+      await minutes(system.service, 10);
+
+      expect(emails(system)).toEqual([
+        ['ann@example.com', 'Postiz problem: Database'],
+        ['bob@example.com', 'Postiz problem: Database'],
+      ]);
+      expect(inApp(system)).toEqual([]);
+    });
+
+    it('waits with the alert until it knows who to tell', async () => {
+      const system = setup();
+      setWorkers(system, 'main');
+      system.getAlertWorkspaces.mockRejectedValueOnce(new Error(SECRET));
+      for (let i = 0; i < 6; i++) {
+        system.getAlertWorkspaces.mockRejectedValueOnce(new Error(SECRET));
+      }
+      await minutes(system.service, 7);
+      expect(inApp(system)).toEqual([]);
+
+      await minutes(system.service, 3);
+      expect(inApp(system)).toHaveLength(1);
+    });
+
+    it('alerts in the app only without an email provider', async () => {
+      const system = setup();
+      system.notifications.hasEmailProvider.mockReturnValue(false);
+      setWorkers(system, 'main');
+      await minutes(system.service, 6);
+
+      expect(inApp(system)).toHaveLength(1);
+      expect(emails(system)).toEqual([]);
+    });
+
+    it('still tells the others when one workspace and one email fail', async () => {
+      const system = setup();
+      const { adminNotification, sendEmailSync } = system.notifications;
+      adminNotification.mockRejectedValueOnce(new Error(SECRET));
+      sendEmailSync.mockRejectedValueOnce(new Error(SECRET));
+      setWorkers(system, 'main');
+      await minutes(system.service, 10);
+
+      expect(adminNotification.mock.calls.map(([org]) => org)).toEqual([
+        ORG,
+        'org-2',
+      ]);
+      expect(emails(system).map(([to]) => to)).toEqual([
+        'ann@example.com',
+        'bob@example.com',
+      ]);
+    });
+
+    it('keeps monitoring while an email hangs', async () => {
+      const system = setup();
+      system.notifications.sendEmailSync.mockReturnValue(
+        new Promise(() => undefined)
+      );
+      setWorkers(system, 'main');
+      await minutes(system.service, 6);
+      setWorkers(system);
+      await minutes(system.service, 5);
+
+      expect(inApp(system)).toHaveLength(2);
+    });
+
+    it('alerts once while Redis is down, and not again when it returns', async () => {
+      const system = setup();
+      setWorkers(system);
+      redisDown();
+      await minutes(system.service, 10);
+      expect(inApp(system)).toEqual([
+        expect.stringContaining('Redis is not responding'),
+      ]);
+
+      redisUp();
+      await minutes(system.service, 10);
+      expect(inApp(system)).toEqual([
+        expect.anything(),
+        expect.stringContaining('Working again: Redis'),
+      ]);
+    });
+  });
 });
 
 type Row = Record<string, any>;
@@ -894,6 +1138,12 @@ type Row = Record<string, any>;
 // Evaluates the Prisma `where` operators the post queries use, so the rules
 // are tested against rows instead of against the query.
 const matches = (value: any, condition: any): boolean => {
+  if (condition?.some) {
+    return value.some((row: any) => matches(row, condition.some));
+  }
+  if (condition?.in) {
+    return condition.in.includes(value);
+  }
   if (condition === null || typeof condition !== 'object') {
     return (value ?? null) === condition;
   }
@@ -1168,5 +1418,76 @@ describe('SystemStatusService posts', () => {
       reason: 'Waiting for the database.',
     });
     expect(findMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('SystemStatusRepository getAlertWorkspaces', () => {
+  const connected = {
+    deletedAt: null as Date | null,
+    disabled: false,
+    inBetweenSteps: false,
+  };
+  const member = (email: string, role: string, overrides: Row = {}) => ({
+    role,
+    disabled: false,
+    user: { email, deletedAt: null, sendFailureEmails: true },
+    ...overrides,
+  });
+  const organizations: Row[] = [
+    {
+      id: ORG,
+      deletedAt: null,
+      Integration: [{ ...connected, disabled: true }, connected],
+      users: [
+        member('owner', 'SUPERADMIN'),
+        member('admin', 'ADMIN'),
+        member('member', 'USER'),
+        member('removed', 'ADMIN', { disabled: true }),
+        member('opted-out', 'ADMIN', {
+          user: { email: 'opted-out', deletedAt: null, sendFailureEmails: false },
+        }),
+        member('deleted', 'ADMIN', {
+          user: {
+            email: 'deleted',
+            deletedAt: minutesAgo(1),
+            sendFailureEmails: true,
+          },
+        }),
+      ],
+    },
+    { id: 'no-channel', deletedAt: null, Integration: [], users: [] },
+    {
+      id: 'channel-off',
+      deletedAt: null,
+      Integration: [{ ...connected, disabled: true }],
+      users: [],
+    },
+    {
+      id: 'deleted',
+      deletedAt: minutesAgo(1),
+      Integration: [connected],
+      users: [],
+    },
+  ];
+
+  it('lists workspaces with an active channel and the admins that want failure emails', async () => {
+    const findMany = async ({ where, select }: any) =>
+      organizations
+        .filter((row) => matches(row, where))
+        .map((row) => ({
+          id: row.id,
+          users: row.users.filter((user: Row) =>
+            matches(user, select.users.where)
+          ),
+        }));
+    const repository = new SystemStatusRepository(
+      {} as any,
+      {} as any,
+      { model: { organization: { findMany } } } as any
+    );
+
+    expect(await repository.getAlertWorkspaces()).toEqual([
+      { id: ORG, emails: ['owner', 'admin'] },
+    ]);
   });
 });
