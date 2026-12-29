@@ -1,5 +1,8 @@
 import { FC, ReactNode, useEffect, useRef } from 'react';
-import { useModals } from '@gitroom/frontend/components/layout/new-modal';
+import {
+  asksBeforeClosing,
+  useModals,
+} from '@gitroom/frontend/components/layout/new-modal';
 import { deleteDialog } from '@gitroom/react/helpers/delete.dialog';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 
@@ -15,6 +18,7 @@ export const ModalWrapperComponent: FC<{
   const closeModal = async () => {
     if (
       ask &&
+      asksBeforeClosing() &&
       !(await deleteDialog(
         t(
           'are_you_sure_you_want_to_close_the_window',

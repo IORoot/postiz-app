@@ -47,6 +47,14 @@ interface State extends ModalManagerStoreInterface {
   modalManager: Array<{ id: string } & OpenModalInterface>;
 }
 
+const ASK_BEFORE_CLOSING_KEY = 'askBeforeClosing';
+
+export const asksBeforeClosing = () =>
+  localStorage.getItem(ASK_BEFORE_CLOSING_KEY) !== 'off';
+
+export const setAsksBeforeClosing = (value: 'on' | 'off') =>
+  localStorage.setItem(ASK_BEFORE_CLOSING_KEY, value);
+
 const useModalStore = create<State>((set) => ({
   modalManager: [],
   openModal: (params) => {
@@ -104,7 +112,7 @@ export const Component: FC<{
 }> = memo(({ isLast, modal, closeModal, zIndex }) => {
   const decision = useDecisionModal();
   const closeModalFunction = useCallback(async () => {
-    if (modal.askClose) {
+    if (modal.askClose && asksBeforeClosing()) {
       const open = await decision.open();
       if (!open) {
         return;

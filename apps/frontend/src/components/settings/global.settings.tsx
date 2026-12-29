@@ -15,6 +15,13 @@ const MetricComponent = dynamic(
   }
 );
 
+const ClosePromptComponent = dynamic(
+  () => import('@gitroom/frontend/components/settings/close-prompt.component'),
+  {
+    ssr: false,
+  }
+);
+
 export const GlobalSettings = () => {
   const t = useT();
   return (
@@ -22,6 +29,7 @@ export const GlobalSettings = () => {
       <h3 className="text-[20px]">{t('global_settings', 'Global Settings')}</h3>
       <AuthenticationComponent />
       <MetricComponent />
+      <ClosePromptComponent />
       <EmailNotificationsComponent />
       <ShortlinkPreferenceComponent />
       <DeleteAccountComponent />
