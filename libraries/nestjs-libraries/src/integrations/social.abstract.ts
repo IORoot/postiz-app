@@ -39,6 +39,7 @@ export const stripQuery = (url: string) => {
 export type ValidityMedia = {
   path: string;
   thumbnail?: string;
+  alt?: string;
 };
 
 // Temporal serializes the whole ApplicationFailure (message + details) into the
@@ -190,7 +191,7 @@ export abstract class SocialAbstract {
    */
   public migrationMatch(
     auth: Pick<AuthTokenDetails, 'id' | 'username'>,
-    integration: Integration
+    integration: Omit<Integration, 'token' | 'refreshToken'>
   ): boolean {
     return !!auth.username && auth.username === integration.profile;
   }

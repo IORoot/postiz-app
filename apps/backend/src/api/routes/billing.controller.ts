@@ -25,6 +25,7 @@ import {
   AuthorizationActions,
   Sections,
 } from '@gitroom/backend/services/auth/permissions/permission.exception.class';
+import dayjs from 'dayjs';
 
 @ApiTags('Billing')
 @Controller('/billing')
@@ -64,10 +65,13 @@ export class BillingController {
   @Get('/check-discount')
   @CheckPolicies([AuthorizationActions.Create, Sections.ADMIN])
   async checkDiscount(@GetOrgFromRequest() org: Organization) {
+    const offer = await (await this.provider(org)).checkDiscount(org);
+    console.log('billing_check_discount', {
+      organization_id: org.id,
+      offer_coupon: !!offer,
+    });
     return {
-      offerCoupon: !(await (await this.provider(org)).checkDiscount(org))
-        ? false
-        : AuthService.signJWT({ discount: true }),
+      offerCoupon: !offer ? false : AuthService.signJWT({ discount: true }),
     };
   }
 
@@ -82,11 +86,15 @@ export class BillingController {
   async finishTrial(@GetOrgFromRequest() org: Organization) {
     const provider = await this.provider(org);
     try {
-      await provider.finishTrial(org);
-    } catch (err) {}
-    return {
-      finish: true,
-    };
+      const action = await provider.finishTrial(org);
+      if (action.requiresAction) {
+        return { finish: false, ...action };
+      }
+      return { finish: true };
+    } catch (err) {
+      console.error('finishTrial failed', err);
+      return { finish: false };
+    }
   }
 
   @Get('/is-trial-finished')
@@ -177,6 +185,12 @@ export class BillingController {
     return (await this.provider(org)).getInvoices(org.id);
   }
 
+  @Get('/renewal')
+  @CheckPolicies([AuthorizationActions.Create, Sections.ADMIN])
+  async getRenewal(@GetOrgFromRequest() org: Organization) {
+    return (await this.provider(org)).getRenewalDate(org.id);
+  }
+
   @Get('/')
   @CheckPolicies([AuthorizationActions.Create, Sections.ADMIN])
   getCurrentBilling(@GetOrgFromRequest() org: Organization) {
@@ -187,18 +201,29 @@ export class BillingController {
   @CheckPolicies([AuthorizationActions.Create, Sections.ADMIN])
   async cancel(
     @GetOrgFromRequest() org: Organization,
-    @GetUserFromRequest() user: User,
-    @Body() body: { feedback: string }
+    @GetUserFromRequest() user: User
   ) {
+    console.log('billing_cancel_requested', { organization_id: org.id });
     const result = await (await this.provider(org)).setToCancel(org.id);
+    console.log('billing_cancel_done', {
+      organization_id: org.id,
+      cancel_at: result.cancel_at,
+    });
 
-    if (result.cancel_at) {
-      await this._notificationService.sendEmail(
-        process.env.EMAIL_FROM_ADDRESS,
-        'Subscription Cancelled',
-        `Organization ${org.name} has cancelled their subscription because: ${body.feedback}`,
-        user.email
-      );
+    if (result.cancel_at && dayjs(result.cancel_at).isAfter(dayjs())) {
+      try {
+        await this._notificationService.sendEmail(
+          user.email,
+          'Your Postiz subscription is set to cancel',
+          `Your subscription is pending cancellation and will end on ${dayjs(
+            result.cancel_at
+          ).format(
+            'D MMM, YYYY'
+          )} (UTC), the end of your current billing cycle. Until then you can keep using Postiz as usual. Changed your mind? You can reactivate at any time from the <a href="${
+            process.env.FRONTEND_URL
+          }/billing">Billing page</a>.`
+        );
+      } catch (err) {}
     }
 
     return result;

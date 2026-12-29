@@ -77,6 +77,7 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
   ];
   override maxConcurrentJob = 8; // LinkedIn limits are daily budgets
   refreshWait = true;
+  refreshRepeat = true;
   editor = 'normal' as const;
   dto = LinkedinDto;
   maxLength() {
@@ -1210,6 +1211,13 @@ export class LinkedinProvider extends SocialAbstract implements SocialProvider {
     });
   }
 
+  @Tool({
+    description:
+      'Find a company page to tag by its exact vanity name (the part after linkedin.com/company/). Tag it in the post content with <span data-mention-id="{id}" data-mention-label="{label}">@{label}</span>',
+    dataSchema: [
+      { key: 'query', type: 'string', description: 'Company page vanity name' },
+    ],
+  })
   override async mention(token: string, data: { query: string }) {
     const { elements } = await (
       await this.fetch(

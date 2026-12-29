@@ -1591,6 +1591,7 @@ export const MultiMediaComponent: FC<{
                         onClick={async () => {
                           modals.openModal({
                             title: t('media_settings', 'Media Settings'),
+                            size: '720px',
                             children: (close) => (
                               <MediaComponentInner
                                 media={media as any}
