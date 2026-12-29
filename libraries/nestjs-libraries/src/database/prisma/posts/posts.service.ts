@@ -526,7 +526,8 @@ export class PostsService {
         pipeline.scheduleSlots,
         pipeline.timezone,
         now,
-        pipeline.queueItems.length
+        pipeline.queueItems.length,
+        pipeline.slotExecutions
       );
 
       return pipeline.queueItems.flatMap((item, index) => {

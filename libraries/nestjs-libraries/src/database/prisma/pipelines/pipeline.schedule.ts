@@ -154,11 +154,14 @@ const getOccurrences = (
     .slice(0, maximum);
 };
 
+// A slot in `taken` already belongs to a claimed item, so no other item can
+// publish in it.
 export const getUpcomingPipelineSlots = (
   slots: readonly PipelineScheduleSlotInput[],
   timezoneName: string,
   from: Date,
-  count: number
+  count: number,
+  taken: readonly { scheduledFor: Date }[] = []
 ): Date[] => {
   if (
     !Number.isFinite(from.getTime()) ||
@@ -174,12 +177,18 @@ export const getUpcomingPipelineSlots = (
     return [];
   }
 
+  const maximum = Math.min(count, MAX_UPCOMING_SLOTS);
+  const takenTimes = new Set(
+    taken.map(({ scheduledFor }) => scheduledFor.getTime())
+  );
   return getOccurrences(
     normalizedSlots,
     timezoneName,
     from,
-    Math.min(count, MAX_UPCOMING_SLOTS)
-  );
+    maximum + takenTimes.size
+  )
+    .filter((slot) => !takenTimes.has(slot.getTime()))
+    .slice(0, maximum);
 };
 
 // Projects each queued pipeline item onto its upcoming slot, the same way the
@@ -188,6 +197,7 @@ export const getQueuedPipelinePostDates = (
   pipelines: {
     timezone: string;
     scheduleSlots: readonly PipelineScheduleSlotInput[];
+    slotExecutions: readonly { scheduledFor: Date }[];
     queueItems: { posts: { id: string }[] }[];
   }[],
   from: Date
@@ -198,7 +208,8 @@ export const getQueuedPipelinePostDates = (
       pipeline.scheduleSlots,
       pipeline.timezone,
       from,
-      pipeline.queueItems.length
+      pipeline.queueItems.length,
+      pipeline.slotExecutions
     );
     pipeline.queueItems.forEach((item, index) => {
       const projectedFor = slots[index];
