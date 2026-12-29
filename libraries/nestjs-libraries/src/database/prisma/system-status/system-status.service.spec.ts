@@ -98,6 +98,8 @@ const setup = (
     queues?: Record<string, ReturnType<typeof pollersAt>>;
     // null is a loop Temporal does not know
     runs?: Record<string, Run | null>;
+    // of every workspace
+    posts?: Row[];
   } = {}
 ) => {
   const queues: Record<string, ReturnType<typeof pollersAt>> = {
@@ -163,17 +165,39 @@ const setup = (
       }),
     },
   };
-  const getAlertWorkspaces = jest.fn().mockResolvedValue([
-    { id: ORG, emails: ['ann@example.com', 'bob@example.com'] },
-    { id: 'org-2', emails: ['ann@example.com'] },
-  ]);
+  const workspaces = [
+    {
+      id: ORG,
+      name: 'Parkour',
+      emails: ['ann@example.com', 'bob@example.com'],
+    },
+    { id: 'org-2', name: 'Second', emails: ['ann@example.com'] },
+    { id: 'org-3', name: 'Channel off', emails: ['cat@example.com'] },
+  ];
+  // The last one has no active channel
+  const getAlertWorkspaces = jest.fn(async (ids?: string[]) =>
+    workspaces.filter(({ id }) => (ids ? ids.includes(id) : id !== 'org-3'))
+  );
+  const posts = new SystemStatusRepository(
+    {} as any,
+    {
+      model: {
+        post: {
+          findMany: async ({ where }: any) =>
+            (options.posts || []).filter((row) => matches(row, where)),
+        },
+      },
+    } as any,
+    {} as any
+  );
+  const getOverduePosts = jest.fn((org?: string) => posts.getOverduePosts(org));
   const notifications = {
     adminNotification: jest.fn().mockResolvedValue(undefined),
     hasEmailProvider: jest.fn().mockReturnValue(true),
     sendEmailSync: jest.fn().mockResolvedValue(undefined),
   };
   const service = new SystemStatusService(
-    { getConnectedProviders, getAlertWorkspaces } as any,
+    { getConnectedProviders, getAlertWorkspaces, getOverduePosts } as any,
     temporal as any,
     {} as any,
     notifications as any
@@ -202,6 +226,7 @@ const setup = (
     getSystemInfo,
     describeTaskQueue,
     getAlertWorkspaces,
+    getOverduePosts,
     notifications,
   };
 };
@@ -707,6 +732,19 @@ describe('SystemStatusService monitor', () => {
     jest.setSystemTime(startedAt + 60_000);
     return problems;
   };
+  const minutes = async (service: SystemStatusService, count: number) => {
+    for (let i = 0; i < count; i++) {
+      await minute(service);
+    }
+  };
+  // Workers that poll at every check, but for the ones that are gone
+  const setWorkers = (
+    { describeTaskQueue }: ReturnType<typeof setup>,
+    ...gone: string[]
+  ) =>
+    describeTaskQueue.mockImplementation(async ({ taskQueue }) =>
+      gone.includes(taskQueue.name) ? pollersAt() : pollersAt(Date.now())
+    );
   const orchestratorGone = { main: pollersAt() };
   const noRuns = { [SCHEDULER]: null, [MISSED_POSTS]: null };
 
@@ -908,11 +946,6 @@ describe('SystemStatusService monitor', () => {
   });
 
   describe('alerts', () => {
-    const minutes = async (service: SystemStatusService, count: number) => {
-      for (let i = 0; i < count; i++) {
-        await minute(service);
-      }
-    };
     // What the first workspace sees in the app
     const inApp = ({ notifications }: ReturnType<typeof setup>) =>
       notifications.adminNotification.mock.calls
@@ -923,14 +956,6 @@ describe('SystemStatusService monitor', () => {
         to,
         subject,
       ]);
-    // Workers that poll at every check, but for the ones that are gone
-    const setWorkers = (
-      { describeTaskQueue }: ReturnType<typeof setup>,
-      ...gone: string[]
-    ) =>
-      describeTaskQueue.mockImplementation(async ({ taskQueue }) =>
-        gone.includes(taskQueue.name) ? pollersAt() : pollersAt(Date.now())
-      );
     // Loops are off here: their fixed histories get old as the minutes pass
     beforeEach(() => {
       delete process.env.RUN_CRON;
@@ -1129,6 +1154,195 @@ describe('SystemStatusService monitor', () => {
         expect.anything(),
         expect.stringContaining('Working again: Redis'),
       ]);
+    });
+  });
+
+  describe('overdue post alerts', () => {
+    const setupOverdue = (posts: Row[]) => {
+      const system = setup({ posts });
+      setWorkers(system);
+      return system;
+    };
+    // [workspace, message]
+    const inApp = ({ notifications }: ReturnType<typeof setup>) =>
+      notifications.adminNotification.mock.calls;
+    const emails = ({ notifications }: ReturnType<typeof setup>) =>
+      notifications.sendEmailSync.mock.calls;
+
+    // Loops are off here: their fixed histories get old as the minutes pass
+    beforeEach(() => {
+      delete process.env.RUN_CRON;
+    });
+
+    it('combines the overdue posts of a run into one alert', async () => {
+      const system = setupOverdue([
+          post({ id: 'a' }),
+          post({ id: 'b', integration: { ...channel, name: 'Vaults' } }),]);
+      await minute(system.service);
+
+      expect(inApp(system)).toEqual([[ORG, expect.any(String)]]);
+      const [[, message]] = inApp(system);
+      expect(message).toContain('2 posts in Parkour are');
+      expect(message).toContain('Parkour (x), due 2026-12-29 11:44 UTC');
+      expect(message).toContain('Vaults (x), due 2026-12-29 11:44 UTC');
+      expect(emails(system)).toEqual([
+        ['ann@example.com', 'Postiz problem: 2 posts are overdue', message],
+        ['bob@example.com', 'Postiz problem: 2 posts are overdue', message],
+      ]);
+    });
+
+    it('alerts each post once, and once when none is overdue anymore', async () => {
+      const posts = [post({ id: 'a' })];
+      const system = setupOverdue(posts);
+      await minutes(system.service, 10);
+      expect(inApp(system)).toHaveLength(1);
+
+      posts.push(post({ id: 'b', integration: { ...channel, name: 'New' } }));
+      await minutes(system.service, 10);
+      expect(inApp(system)).toHaveLength(2);
+      expect(inApp(system)[1][1]).toContain('1 post in Parkour is');
+      expect(inApp(system)[1][1]).toContain('New (x)');
+
+      posts[0].state = 'PUBLISHED';
+      await minutes(system.service, 10);
+      expect(inApp(system)).toHaveLength(2);
+
+      posts[1].deletedAt = new Date();
+      await minutes(system.service, 10);
+      expect(inApp(system)).toHaveLength(3);
+      expect(inApp(system)[2]).toEqual([
+        ORG,
+        expect.stringContaining('No post in Parkour is overdue anymore'),
+      ]);
+      expect(emails(system).slice(-2).map(([to, subject]) => [to, subject])).toEqual([
+        ['ann@example.com', 'Postiz: no post is overdue anymore'],
+        ['bob@example.com', 'Postiz: no post is overdue anymore'],
+      ]);
+    });
+
+    it('alerts as soon as a post passes 15 minutes', async () => {
+      const system = setupOverdue([post({ publishDate: minutesAgo(14) })]);
+      await minutes(system.service, 2);
+      expect(inApp(system)).toEqual([]);
+
+      await minutes(system.service, 1);
+      expect(inApp(system)).toHaveLength(1);
+    });
+
+    it('tells only the admins of the workspace of the post', async () => {
+      const posts = [
+        post({ id: 'a' }),
+        post({
+          id: 'b',
+          organizationId: 'org-3',
+          integration: { ...channel, name: 'Secret', disabled: true },
+        }),
+      ];
+      const system = setupOverdue(posts);
+      await minute(system.service);
+
+      // org-3 has no channel left that works, and still hears about it
+      expect(inApp(system).map(([org]) => org)).toEqual([ORG, 'org-3']);
+      expect(inApp(system)[0][1]).not.toContain('Secret');
+      expect(inApp(system)[1][1]).toContain('Secret');
+      expect(inApp(system)[1][1]).not.toContain('Parkour');
+      for (const [to, , message] of emails(system)) {
+        expect(message.includes('Secret')).toBe(to === 'cat@example.com');
+      }
+
+      posts[1].state = 'PUBLISHED';
+      await minute(system.service);
+      expect(inApp(system).slice(2).map(([org]) => org)).toEqual(['org-3']);
+      expect(emails(system).slice(3).map(([to]) => to)).toEqual([
+        'cat@example.com',
+      ]);
+    });
+
+    it('says when the channel is the cause, and escapes its name', async () => {
+      const system = setupOverdue([
+          post({ id: 'a', integration: { ...channel, disabled: true } }),
+          post({
+            id: 'b',
+            integration: { ...channel, name: '<img src=x>', refreshNeeded: true },
+          }),]);
+      await minute(system.service);
+
+      const [[, message]] = inApp(system);
+      expect(message).toContain('This channel is disabled.');
+      expect(message).toContain('This channel needs reconnecting.');
+      expect(message).toContain('&lt;img src=x&gt;');
+      expect(message).not.toContain('<img');
+    });
+
+    it('never alerts on recurring posts or posts older than 2 days', async () => {
+      const system = setupOverdue([
+          post({ intervalInDays: 7 }),
+          post({ publishDate: minutesAgo(2 * 24 * 60 + 1) }),]);
+      await minutes(system.service, 3);
+
+      expect(inApp(system)).toEqual([]);
+      expect(emails(system)).toEqual([]);
+    });
+
+    it('does not call it cleared when a post gets older than 2 days', async () => {
+      const system = setupOverdue([post({ publishDate: minutesAgo(2 * 24 * 60 - 2) })]);
+      await minutes(system.service, 10);
+
+      expect(inApp(system)).toHaveLength(1);
+      expect(store.get('system-status:overdue')).toBe('{}');
+    });
+
+    it('does not repeat an alert after a backend restart', async () => {
+      const posts = [post({})];
+      await minute(setupOverdue(posts).service);
+      const system = setupOverdue(posts);
+      await minute(system.service);
+
+      expect(inApp(system)).toEqual([]);
+    });
+
+    it('keeps what it knows when the posts cannot be read', async () => {
+      const system = setupOverdue([post({})]);
+      await minute(system.service);
+      system.getOverduePosts.mockRejectedValueOnce(new Error(SECRET));
+      await minute(system.service);
+      system.getConnectedProviders.mockRejectedValueOnce(new Error(SECRET));
+      await minutes(system.service, 5);
+
+      expect(inApp(system)).toHaveLength(1);
+    });
+
+    it('also alerts while the orchestrator is down', async () => {
+      const system = setupOverdue([post({})]);
+      setWorkers(system, 'main');
+      await minute(system.service);
+
+      expect(inApp(system)).toEqual([
+        [ORG, expect.stringContaining('1 post in Parkour is')],
+      ]);
+    });
+
+    it('waits with the alert until it knows who to tell', async () => {
+      const system = setupOverdue([post({})]);
+      system.getAlertWorkspaces.mockRejectedValue(new Error(SECRET));
+      await minutes(system.service, 2);
+      expect(inApp(system)).toEqual([]);
+
+      system.getAlertWorkspaces.mockResolvedValue([
+        { id: ORG, name: 'Parkour', emails: [] },
+      ]);
+      await minutes(system.service, 2);
+      expect(inApp(system)).toHaveLength(1);
+    });
+
+    it('alerts once while Redis is down, and not again when it returns', async () => {
+      const system = setupOverdue([post({})]);
+      redisDown();
+      await minutes(system.service, 3);
+      redisUp();
+      await minutes(system.service, 3);
+
+      expect(inApp(system)).toHaveLength(1);
     });
   });
 });
@@ -1436,6 +1650,7 @@ describe('SystemStatusRepository getAlertWorkspaces', () => {
   const organizations: Row[] = [
     {
       id: ORG,
+      name: 'Parkour',
       deletedAt: null,
       Integration: [{ ...connected, disabled: true }, connected],
       users: [
@@ -1476,6 +1691,7 @@ describe('SystemStatusRepository getAlertWorkspaces', () => {
         .filter((row) => matches(row, where))
         .map((row) => ({
           id: row.id,
+          name: row.name,
           users: row.users.filter((user: Row) =>
             matches(user, select.users.where)
           ),
@@ -1487,7 +1703,13 @@ describe('SystemStatusRepository getAlertWorkspaces', () => {
     );
 
     expect(await repository.getAlertWorkspaces()).toEqual([
-      { id: ORG, emails: ['owner', 'admin'] },
+      { id: ORG, name: 'Parkour', emails: ['owner', 'admin'] },
     ]);
+    // By id it does not matter whether a channel still works
+    expect(
+      (await repository.getAlertWorkspaces(['channel-off', 'deleted'])).map(
+        ({ id }) => id
+      )
+    ).toEqual(['channel-off']);
   });
 });

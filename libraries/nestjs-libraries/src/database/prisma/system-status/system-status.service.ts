@@ -3,7 +3,14 @@ import {
   Injectable,
   ServiceUnavailableException,
 } from '@nestjs/common';
-import { capitalize, minBy, uniq } from 'lodash';
+import {
+  capitalize,
+  escape as escapeHtml,
+  groupBy,
+  mapValues,
+  minBy,
+  uniq,
+} from 'lodash';
 import { TemporalService } from 'nestjs-temporal-core';
 import {
   Connection,
@@ -12,7 +19,10 @@ import {
 } from '@temporalio/client';
 import { optionalTsToMs } from '@temporalio/common/lib/time';
 import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
-import { SystemStatusRepository } from '@gitroom/nestjs-libraries/database/prisma/system-status/system-status.repository';
+import {
+  overdueSince,
+  SystemStatusRepository,
+} from '@gitroom/nestjs-libraries/database/prisma/system-status/system-status.repository';
 import { PipelineRepository } from '@gitroom/nestjs-libraries/database/prisma/pipelines/pipeline.repository';
 import { NotificationService } from '@gitroom/nestjs-libraries/database/prisma/notifications/notification.service';
 import { getQueuedPipelinePostDates } from '@gitroom/nestjs-libraries/database/prisma/pipelines/pipeline.schedule';
@@ -57,6 +67,7 @@ const MONITOR_LOCK_KEY = 'system-status:lock';
 // than a run can take, shorter than the minute between runs.
 const MONITOR_LOCK_MS = 50 * 1000;
 const PROBLEMS_KEY = 'system-status:problems';
+const OVERDUE_KEY = 'system-status:overdue';
 const ALERT_AFTER_MS = 5 * 60 * 1000;
 // An alerted problem is over after 5 ok readings in a row, a minute apart. One is not
 // enough: a loop that starts a fresh history looks ok until its first check
@@ -76,9 +87,20 @@ export interface SystemProblem {
 // By row key
 export type SystemProblems = Record<string, SystemProblem>;
 
+// The overdue posts of the last run, which the admins were told about: their
+// publish dates by post id, by workspace id
+type OverdueState = Record<string, Record<string, string>>;
+
 type AlertWorkspace = Awaited<
   ReturnType<SystemStatusRepository['getAlertWorkspaces']>
 >[number];
+
+interface Alert {
+  workspaces: AlertWorkspace[];
+  subject: string;
+  // HTML
+  text: string;
+}
 
 const ROW_NAMES: Record<string, string> = {
   database: 'Database',
@@ -95,16 +117,17 @@ const nameOf = (key: string) =>
 type Failure =
   WorkflowExecutionDescription['raw']['pendingActivities'][number]['lastFailure'];
 
-type StatusPost = Awaited<
+type OverduePost = Awaited<
   ReturnType<SystemStatusRepository['getOverduePosts']>
 >[number];
+type StatusPost = Omit<OverduePost, 'organizationId'>;
 
 @Injectable()
 export class SystemStatusService {
-  // Used while Redis is down
-  private _problems: SystemProblems = {};
-  // Redis missed the last save, so the memory is newer
-  private _unsaved = false;
+  // By Redis key, used while Redis is down
+  private _state: Record<string, object> = {};
+  // Redis missed the last save of these keys, so the memory is newer
+  private _unsaved = new Set<string>();
   // The last known ones, to email while the database is down
   private _alertWorkspaces?: AlertWorkspace[];
 
@@ -129,7 +152,7 @@ export class SystemStatusService {
       );
       // Undefined is Redis being down: then every backend runs
       if (lock === null) {
-        this._unsaved = false;
+        this._unsaved.clear();
         return undefined;
       }
 
@@ -144,20 +167,33 @@ export class SystemStatusService {
       // shortcut: while Redis is down every backend copy sends its own alerts,
       // share the state through the database if several copies run.
       const { problems, started, recovered } = await this.trackProblems(rows);
+      const workspaces = this._alertWorkspaces || [];
       if (started.length) {
-        this.sendAlert(
-          `Postiz problem: ${started.map(({ key }) => nameOf(key)).join(', ')}`,
-          started
-            .map(({ key, reason }) => `${nameOf(key)}: ${reason}`)
-            .join('<br />'),
+        this.sendAlerts(
+          [
+            {
+              workspaces,
+              subject: `Postiz problem: ${started
+                .map(({ key }) => nameOf(key))
+                .join(', ')}`,
+              text: started
+                .map(({ key, reason }) => `${nameOf(key)}: ${reason}`)
+                .join('<br />'),
+            },
+          ],
           databaseUp
         );
       }
       if (recovered.length) {
         const names = recovered.map(nameOf).join(', ');
-        this.sendAlert(
-          `Postiz is working again: ${names}`,
-          `Working again: ${names}.`,
+        this.sendAlerts(
+          [
+            {
+              workspaces,
+              subject: `Postiz is working again: ${names}`,
+              text: `Working again: ${names}.`,
+            },
+          ],
           databaseUp
         );
       }
@@ -166,6 +202,9 @@ export class SystemStatusService {
       if (rows.find((row) => row.key === 'orchestrator')?.state === 'ok') {
         await Promise.all(stoppedLoops.map((loop) => this.startStopped(loop)));
       }
+      if (databaseUp) {
+        await this.alertOverduePosts();
+      }
       return problems;
     } catch (err) {
       console.error('The system status monitor failed:', err);
@@ -173,29 +212,123 @@ export class SystemStatusService {
     }
   }
 
+  // Also while the orchestrator is down: its own alert does not name the posts
+  private async alertOverduePosts() {
+    const posts = await this.attempt('overdue posts', () =>
+      this._systemStatusRepository.getOverduePosts()
+    );
+    // Not known is not the same as none
+    if (!posts) {
+      return;
+    }
+
+    const told: OverdueState = await this.readState(OVERDUE_KEY);
+    const overdue = groupBy(posts, 'organizationId');
+    const isNew = (post: OverduePost) =>
+      !told[post.organizationId]?.[post.id];
+    // A post that got too old to be retried did not go out, so it clears nothing
+    const cleared = Object.keys(told).filter(
+      (id) =>
+        !overdue[id] &&
+        Object.values(told[id]).some((date) => new Date(date) >= overdueSince())
+    );
+    const ids = uniq([
+      ...posts.filter(isNew).map((post) => post.organizationId),
+      ...cleared,
+    ]);
+    const workspaces = ids.length
+      ? await this.attempt('overdue workspaces', () =>
+          this._systemStatusRepository.getAlertWorkspaces(ids)
+        )
+      : [];
+    // Until it is known who to tell, the alerts stay due
+    if (!workspaces) {
+      return;
+    }
+
+    // Saved before sending, like the system problems
+    await this.saveState(
+      OVERDUE_KEY,
+      mapValues(overdue, (own) =>
+        Object.fromEntries(
+          own.map((post) => [post.id, post.publishDate.toISOString()])
+        )
+      )
+    );
+    this.sendAlerts(
+      workspaces.map((workspace) =>
+        this.overdueAlert(workspace, (overdue[workspace.id] || []).filter(isNew))
+      ),
+      true
+    );
+  }
+
+  // Without posts, the alert that none is overdue anymore
+  private overdueAlert(workspace: AlertWorkspace, posts: OverduePost[]): Alert {
+    const name = escapeHtml(workspace.name);
+    if (!posts.length) {
+      return {
+        workspaces: [workspace],
+        subject: 'Postiz: no post is overdue anymore',
+        text: `No post in ${name} is overdue anymore. Posts that failed are listed in the Status tab.`,
+      };
+    }
+
+    const [count, are] =
+      posts.length === 1 ? ['1 post', 'is'] : [`${posts.length} posts`, 'are'];
+    return {
+      workspaces: [workspace],
+      subject: `Postiz problem: ${count} ${are} overdue`,
+      text: [
+        `${count} in ${name} ${are} more than 15 minutes late:`,
+        ...posts.map((post) => {
+          const { channel, platform, publishDate, reason } = this.toStatusPost(
+            post,
+            this.channelProblem(post.integration)
+          );
+          const due = publishDate.slice(0, 16).replace('T', ' ');
+          return `${escapeHtml(channel)} (${platform}), due ${due} UTC${
+            reason ? `: ${reason}` : ''
+          }`;
+        }),
+      ].join('<br />'),
+    };
+  }
+
   // Not waited for, so a slow email server does not hold up the monitor
-  private sendAlert(subject: string, text: string, inApp: boolean) {
-    const workspaces = this._alertWorkspaces || [];
-    const message = `${text}<br />See ${process.env.FRONTEND_URL}/settings?tab=system_status`;
+  private sendAlerts(alerts: Alert[], inApp: boolean) {
+    const messages = alerts.map((alert) => ({
+      ...alert,
+      message: `${alert.text}<br />See ${process.env.FRONTEND_URL}/settings?tab=system_status`,
+    }));
 
     if (inApp) {
       void this.sendEach(
-        workspaces.map(({ id }) => id),
-        (id) => this._notificationService.adminNotification(id, message)
+        messages.flatMap(({ workspaces, message }) =>
+          workspaces.map(({ id }) => ({ id, message }))
+        ),
+        ({ id, message }) =>
+          this._notificationService.adminNotification(id, message)
       );
     }
     if (this._notificationService.hasEmailProvider()) {
       void this.sendEach(
-        uniq(workspaces.flatMap(({ emails }) => emails)),
-        (email) =>
+        messages.flatMap(({ workspaces, subject, message }) =>
+          uniq(workspaces.flatMap(({ emails }) => emails)).map((email) => ({
+            email,
+            subject,
+            message,
+          }))
+        ),
+        ({ email, subject, message }) =>
           this._notificationService.sendEmailSync(email, subject, message)
       );
     }
   }
 
-  private async sendEach(
-    targets: string[],
-    send: (target: string) => Promise<void>
+  private async sendEach<T>(
+    targets: T[],
+    send: (target: T) => Promise<void>
   ) {
     for (const target of targets) {
       try {
@@ -222,12 +355,7 @@ export class SystemStatusService {
   }
 
   private async trackProblems(rows: SystemStatusRow[]) {
-    const stored = this._unsaved
-      ? undefined
-      : await this.redisCall('read problems', async () =>
-          JSON.parse((await ioRedis.get(PROBLEMS_KEY)) || 'null')
-        );
-    const problems: SystemProblems = { ...(stored || this._problems) };
+    const problems: SystemProblems = await this.readState(PROBLEMS_KEY);
     const recovered: string[] = [];
     // One cause, one alert: what depends on a part that is down waits for it.
     // Temporal being down already makes those rows unknown.
@@ -282,11 +410,29 @@ export class SystemStatusService {
       problems[key] = { ...problems[key], alerted: true };
     }
 
-    this._problems = problems;
-    this._unsaved = !(await this.redisCall('save problems', () =>
-      ioRedis.set(PROBLEMS_KEY, JSON.stringify(problems))
-    ));
+    await this.saveState(PROBLEMS_KEY, problems);
     return { problems, started, recovered };
+  }
+
+  private async readState(key: string) {
+    const stored = this._unsaved.has(key)
+      ? undefined
+      : await this.redisCall(`read ${key}`, async () =>
+          JSON.parse((await ioRedis.get(key)) || 'null')
+        );
+    return { ...(stored || this._state[key]) };
+  }
+
+  private async saveState(key: string, state: object) {
+    this._state[key] = state;
+    const saved = await this.redisCall(`save ${key}`, () =>
+      ioRedis.set(key, JSON.stringify(state))
+    );
+    if (saved) {
+      this._unsaved.delete(key);
+    } else {
+      this._unsaved.add(key);
+    }
   }
 
   // Every row that is not about posts. Without an org, for all workspaces.

@@ -19,12 +19,16 @@ const statusPostSelect = {
   },
 } satisfies Prisma.PostSelect;
 
-const topLevelPosts = (org: string) => ({
-  organizationId: org,
+// Every workspace when no org is given
+const topLevelPosts = (org?: string) => ({
+  ...(org ? { organizationId: org } : {}),
   parentPostId: null as string | null,
   deletedAt: null as Date | null,
   integration: { deletedAt: null as Date | null },
 });
+
+// The missed-post check looks back 2 days too, older posts are never retried
+export const overdueSince = () => dayjs().subtract(2, 'day').toDate();
 
 const activeChannel = {
   deletedAt: null as Date | null,
@@ -53,13 +57,19 @@ export class SystemStatusRepository {
     return integrations.map((p) => p.providerIdentifier);
   }
 
-  // Every workspace with an active channel, and the emails of its admins that
-  // want to hear about failures
-  async getAlertWorkspaces() {
+  // The given workspaces, or every one with an active channel, and the emails of
+  // the admins that want to hear about failures
+  async getAlertWorkspaces(ids?: string[]) {
     const organizations = await this._organization.model.organization.findMany({
-      where: { deletedAt: null, Integration: { some: activeChannel } },
+      where: {
+        deletedAt: null,
+        ...(ids
+          ? { id: { in: ids } }
+          : { Integration: { some: activeChannel } }),
+      },
       select: {
         id: true,
+        name: true,
         users: {
           where: {
             disabled: false,
@@ -70,8 +80,9 @@ export class SystemStatusRepository {
         },
       },
     });
-    return organizations.map(({ id, users }) => ({
+    return organizations.map(({ id, name, users }) => ({
       id,
+      name,
       emails: users.map(({ user }) => user.email),
     }));
   }
@@ -124,20 +135,20 @@ export class SystemStatusRepository {
     }));
   }
 
-  // The missed-post check looks back 2 days too, older posts are never retried
-  getOverduePosts(org: string) {
+  // Every workspace when no org is given
+  getOverduePosts(org?: string) {
     return this._post.model.post.findMany({
       where: {
         ...topLevelPosts(org),
         state: 'QUEUE',
         intervalInDays: null,
         publishDate: {
-          gte: dayjs().subtract(2, 'day').toDate(),
+          gte: overdueSince(),
           lt: dayjs().subtract(15, 'minute').toDate(),
         },
       },
       orderBy: { publishDate: 'desc' },
-      select: statusPostSelect,
+      select: { ...statusPostSelect, organizationId: true },
     });
   }
 }
