@@ -16,6 +16,7 @@ import isSameOrAfter from 'dayjs/plugin/isSameOrAfter';
 import utc from 'dayjs/plugin/utc';
 import { v4 as uuidv4 } from 'uuid';
 import { CreateTagDto } from '@gitroom/nestjs-libraries/dtos/posts/create.tag.dto';
+import { calendarThumbnail } from '@gitroom/helpers/utils/posts.list.minify';
 import { shapeWebhookPosts } from '@gitroom/nestjs-libraries/database/prisma/posts/webhook.payload';
 
 dayjs.extend(isoWeek);
@@ -168,7 +169,9 @@ export class PostsRepository {
   async getPosts(
     orgId: string,
     query: GetPostsDto,
-    options?: { excludeQueuedPipeline?: boolean }
+    // only the calendar gets the batch and thumbnail, the public API and the
+    // agent tool share this query
+    options?: { calendar?: boolean }
   ) {
     // Use the provided start and end dates directly
     const startDate = dayjs.utc(query.startDate).toDate();
@@ -199,7 +202,7 @@ export class PostsRepository {
               },
             ],
           },
-          ...(options?.excludeQueuedPipeline
+          ...(options?.calendar
             ? [
                 {
                   NOT: {
@@ -234,6 +237,7 @@ export class PostsRepository {
         group: true,
         creationMethod: true,
         settings: true,
+        ...(options?.calendar ? { batchId: true, image: true } : {}),
         tags: {
           where: {
             tag: {
@@ -256,7 +260,11 @@ export class PostsRepository {
     });
 
     return list
-      .map((post) => ({ ...post, error: this.curatedError(post.error) }))
+      .map(({ image, ...post }) => ({
+        ...post,
+        ...(options?.calendar ? calendarThumbnail(image) : {}),
+        error: this.curatedError(post.error),
+      }))
       .reduce((all, post) => {
       if (!post.intervalInDays) {
         return [...all, post];

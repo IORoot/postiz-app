@@ -136,7 +136,7 @@ export class PipelineRepository {
           include: {
             posts: {
               where: { parentPostId: null, deletedAt: null },
-              select: pipelinePostSelect,
+              select: { ...pipelinePostSelect, batchId: true },
               orderBy: { createdAt: 'asc' },
             },
           },

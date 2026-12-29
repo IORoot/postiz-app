@@ -62,6 +62,10 @@ COPY apps/frontend/src/components/launches/calendar.tsx \
      /app/apps/frontend/src/components/launches/calendar.tsx
 COPY apps/frontend/src/components/launches/calendar.context.tsx \
      /app/apps/frontend/src/components/launches/calendar.context.tsx
+COPY libraries/helpers/src/utils/posts.list.minify.ts \
+     /app/libraries/helpers/src/utils/posts.list.minify.ts
+COPY apps/frontend/src/components/launches/calendar.boxes.ts \
+     /app/apps/frontend/src/components/launches/calendar.boxes.ts
 COPY apps/frontend/src/components/launches/calendar.outcome.ts \
      /app/apps/frontend/src/components/launches/calendar.outcome.ts
 COPY apps/frontend/src/components/error-log/error-log.utils.ts \

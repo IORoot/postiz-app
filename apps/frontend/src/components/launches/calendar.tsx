@@ -35,7 +35,7 @@ import clsx from 'clsx';
 import { useFetch } from '@gitroom/helpers/utils/custom.fetch';
 import { ExistingDataContextProvider } from '@gitroom/frontend/components/launches/helpers/use.existing.data';
 import { useDrag, useDrop } from 'react-dnd';
-import { Integration, Post, State, Tags } from '@prisma/client';
+import { Post, State } from '@prisma/client';
 import { useAddProvider } from '@gitroom/frontend/components/launches/add.provider.component';
 import { useToaster } from '@gitroom/react/toaster/toaster';
 import { timer } from '@gitroom/helpers/utils/timer';
@@ -44,6 +44,8 @@ import isSameOrAfter from 'dayjs/plugin/isSameOrAfter';
 import isSameOrBefore from 'dayjs/plugin/isSameOrBefore';
 import { groupBy, sortBy } from 'lodash';
 import SafeImage from '@gitroom/react/helpers/safe.image';
+import { VideoFrame } from '@gitroom/react/helpers/video.frame';
+import { hasExtension } from '@gitroom/helpers/utils/has.extension';
 import { extend } from 'dayjs';
 import { isUSCitizen } from './helpers/isuscitizen.utils';
 import { StatisticsModal } from '@gitroom/frontend/components/launches/statistics';
@@ -52,6 +54,11 @@ import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import i18next from 'i18next';
 import { AddEditModal } from '@gitroom/frontend/components/new-launch/add.edit.modal';
 import { CreationMethodBadge } from '@gitroom/frontend/components/launches/creation.method.badge';
+import {
+  CalendarBox,
+  CalendarPost,
+  groupCalendarPosts,
+} from '@gitroom/frontend/components/launches/calendar.boxes';
 import { calendarOutcomeBadge } from '@gitroom/frontend/components/launches/calendar.outcome';
 import { deleteDialog } from '@gitroom/react/helpers/delete.dialog';
 import { useVariables } from '@gitroom/react/helpers/variable.context';
@@ -895,8 +902,8 @@ export const CalendarColumn: FC<{
 
   // Use shared post actions hook
   const { editPost, deletePost, copyDebugJson, openStatistics, openMissingRelease, openPost } = usePostActions();
-  const postList = useMemo(() => {
-    return posts.filter((post) => {
+  const boxList = useMemo(() => {
+    const cellPosts = posts.filter((post) => {
       const pList = dayjs.utc(post.publishDate).local();
       const check =
         display === 'day'
@@ -908,6 +915,7 @@ export const CalendarColumn: FC<{
           : pList.format('DD/MM/YYYY') === getDate.format('DD/MM/YYYY');
       return check;
     });
+    return groupCalendarPosts(cellPosts);
   }, [posts, display, getDate]);
   const [showAll, setShowAll] = useState(false);
   const showAllFunc = useCallback(() => {
@@ -918,10 +926,10 @@ export const CalendarColumn: FC<{
   }, []);
   const list = useMemo(() => {
     if (showAll) {
-      return postList;
+      return boxList;
     }
-    return postList.slice(0, 3);
-  }, [postList, showAll]);
+    return boxList.slice(0, 3);
+  }, [boxList, showAll]);
 
   // currentHour comes from one shared clock, so passed hours get blocked
   // while the calendar stays open
@@ -1165,7 +1173,7 @@ export const CalendarColumn: FC<{
           className={clsx(
             'flex-col text-[12px] pointer w-full flex scrollbar scrollbar-thumb-tableBorder scrollbar-track-secondary',
             isBeforeNow ? 'flex-1' : 'cursor-pointer',
-            isBeforeNow && postList.length === 0 && 'col-calendar',
+            isBeforeNow && boxList.length === 0 && 'col-calendar',
             // the "Date passed" hint is wider than a phone month cell
             display === 'month' && 'mobile:before:hidden'
           )}
@@ -1175,53 +1183,54 @@ export const CalendarColumn: FC<{
               <div className="h-full w-full bg-newSettings rounded-[10px]" />
             </div>
           )}
-          {list.map((post) => (
-            <div
-              key={post.id}
-              className={clsx(
-                'text-textColor p-[2.5px] relative flex flex-col justify-center items-center'
-              )}
-            >
+          {list.map((box) => {
+            const [{ post }] = box.channels;
+            return (
               <div
-                className={clsx(
-                  'relative w-full flex flex-col items-center p-[2.5px]',
-                  display === 'month' && 'mobile:p-0'
-                )}
+                key={box.key}
+                className="text-textColor p-[2.5px] relative flex flex-col justify-center items-center"
               >
-                <CalendarItem
-                  display={display as 'day' | 'week' | 'month'}
-                  isBeforeNow={isBeforeNow}
-                  date={getDate}
-                  state={post.state}
-                  statistics={openStatistics(post.id)}
-                  missingRelease={openMissingRelease(post.id)}
-                  openPost={openPost(post)}
-                  editPost={editPost(post, false)}
-                  duplicatePost={editPost(post, true)}
-                  copyDebugJson={user?.isSuperAdmin ? copyDebugJson(post) : undefined}
-                  post={post}
-                  integrations={integrations}
-                  deletePost={deletePost(post)}
-                />
+                <div
+                  className={clsx(
+                    'relative w-full flex flex-col items-center p-[2.5px]',
+                    display === 'month' && 'mobile:p-0'
+                  )}
+                >
+                  <CalendarBoxItem
+                    box={box}
+                    display={display as 'day' | 'week' | 'month'}
+                    isBeforeNow={isBeforeNow}
+                    date={getDate}
+                    statistics={openStatistics(post.id)}
+                    missingRelease={openMissingRelease(post.id)}
+                    openPost={openPost(post)}
+                    editPost={editPost(post, false)}
+                    duplicatePost={editPost(post, true)}
+                    copyDebugJson={
+                      user?.isSuperAdmin ? copyDebugJson(post) : undefined
+                    }
+                    deletePost={deletePost(post)}
+                  />
+                </div>
               </div>
-            </div>
-          ))}
-          {!showAll && postList.length > 3 && (
+            );
+          })}
+          {!showAll && boxList.length > 3 && (
             <div
               className="text-center hover:underline py-[5px] text-textColor"
               onClick={showAllFunc}
             >
               <span className={clsx(display === 'month' && 'mobile:hidden')}>
-                {t('show_more', '+ Show more')} ({postList.length - 3})
+                {t('show_more', '+ Show more')} ({boxList.length - 3})
               </span>
               {display === 'month' && (
                 <span className="hidden mobile:inline">
-                  +{postList.length - 3}
+                  +{boxList.length - 3}
                 </span>
               )}
             </div>
           )}
-          {showAll && postList.length > 3 && (
+          {showAll && boxList.length > 3 && (
             <div
               className="text-center hover:underline py-[5px]"
               onClick={showLessFunc}
@@ -1244,7 +1253,7 @@ export const CalendarColumn: FC<{
               className={clsx(
                 display === ('month' as any)
                   ? 'flex-1 min-h-[40px] w-full'
-                  : !postList.length
+                  : !boxList.length
                   ? 'min-h-full w-full p-[5px]'
                   : 'min-h-[40px] w-full',
                 'flex items-center justify-center cursor-pointer pb-[2.5px]'
@@ -1312,6 +1321,331 @@ export const CalendarColumn: FC<{
     </div>
   );
 });
+interface CalendarItemActions {
+  duplicatePost: () => void;
+  copyDebugJson?: () => void;
+  deletePost: () => void;
+  statistics: () => void;
+  missingRelease?: () => void;
+  openPost: () => void;
+}
+
+// The coloured bar on top of a post: its tags, on hover its actions
+const CalendarItemBar: FC<
+  CalendarItemActions & { post: CalendarPost; className?: string }
+> = ({
+  post,
+  className,
+  duplicatePost,
+  copyDebugJson,
+  deletePost,
+  statistics,
+  missingRelease,
+  openPost,
+}) => {
+  const { disableXAnalytics } = useVariables();
+  const preview = useCallback(() => {
+    window.open(`/p/` + post.id + '?share=true', '_blank');
+  }, [post]);
+  return (
+    <div
+      className={clsx(
+        'text-white text-[11px] max-h-[24px] h-[24px] min-h-[24px] w-full rounded-tr-[10px] rounded-tl-[10px] flex items-center justify-center gap-[6px] px-[5px] bg-btnPrimary',
+        className
+      )}
+      style={{
+        backgroundColor: post?.tags?.[0]?.tag?.color,
+      }}
+    >
+      <div
+        className={clsx(
+          post?.tags?.[0]?.tag?.color ? 'text-shadow-tags' : '',
+          'group-hover:hidden cursor-pointer'
+        )}
+      >
+        {post.tags.map((p) => p.tag.name).join(', ')}
+      </div>
+      {copyDebugJson && (
+        <div
+          className={clsx(
+            'hidden group-hover:block hover:underline cursor-pointer',
+            post?.tags?.[0]?.tag?.color && 'text-shadow-tags'
+          )}
+          onClick={copyDebugJson}
+        >
+          <CopyDebug />
+        </div>
+      )}
+      {(post.state === 'PUBLISHED' || post.state === 'ERROR') &&
+        !post.intervalInDays &&
+        post.releaseURL?.startsWith('http') && (
+          <div
+            className={clsx(
+              'hidden group-hover:block hover:underline cursor-pointer',
+              post?.tags?.[0]?.tag?.color && 'mix-blend-difference'
+            )}
+            onClick={openPost}
+          >
+            <OpenPost />
+          </div>
+        )}{' '}
+      {((post.integration.providerIdentifier === 'x' && disableXAnalytics) || !post.releaseId) ? (
+        <></>
+      ) : post.releaseId === 'missing' && missingRelease ? (
+        <div
+          className={clsx(
+            'hidden group-hover:block hover:underline cursor-pointer',
+            post?.tags?.[0]?.tag?.color && 'text-shadow-tags'
+          )}
+          onClick={missingRelease}
+        >
+          <Statistics />
+        </div>
+      ) : post.releaseId !== 'missing' ? (
+        <div
+          className={clsx(
+            'hidden group-hover:block hover:underline cursor-pointer',
+            post?.tags?.[0]?.tag?.color && 'text-shadow-tags'
+          )}
+          onClick={statistics}
+        >
+          <Statistics />
+        </div>
+      ) : (
+        <></>
+      )}{' '}
+      <div
+        className={clsx(
+          'hidden group-hover:block hover:underline cursor-pointer',
+          post?.tags?.[0]?.tag?.color && 'text-shadow-tags'
+        )}
+        onClick={preview}
+      >
+        <Preview />
+      </div>
+      <div
+        className={clsx(
+          'hidden group-hover:block hover:underline cursor-pointer',
+          post?.tags?.[0]?.tag?.color && 'text-shadow-tags'
+        )}
+        onClick={duplicatePost}
+      >
+        <Duplicate />
+      </div>
+      <div
+        className={clsx(
+          'hidden group-hover:block hover:underline cursor-pointer text-red-500',
+          post?.tags?.[0]?.tag?.color && 'text-shadow-tags'
+        )}
+        onClick={deletePost}
+      >
+        <DeletePost />
+      </div>
+    </div>
+  );
+};
+
+// One post on the calendar with a footer icon for each of its channels.
+// On phones a month cell only keeps the bar and the picture.
+const CalendarBoxItem: FC<
+  CalendarItemActions & {
+    box: CalendarBox;
+    date: dayjs.Dayjs;
+    isBeforeNow: boolean;
+    editPost: () => void;
+    display: 'day' | 'week' | 'month';
+  }
+> = ({ box, date, isBeforeNow, editPost, display, ...actions }) => {
+  const t = useT();
+  const user = useUser();
+  const [{ post }] = box.channels;
+  const { thumbnail, isVideo, content } = box.display;
+  // a picture that does not load leaves the box, until the post gets another
+  const [failedMedia, setFailedMedia] = useState<string>();
+  const media = thumbnail !== failedMedia ? thumbnail : undefined;
+  const onMediaError = () => setFailedMedia(thumbnail || undefined);
+  const isMonth = display === 'month';
+
+  const [{ opacity }, dragRef] = useDrag(
+    () => ({
+      type: 'post',
+      item: {
+        id: post.id,
+        interval: !!post.intervalInDays,
+        date,
+      },
+      collect: (monitor) => ({
+        opacity: monitor.isDragging() ? 0 : 1,
+      }),
+    }),
+    [post, date]
+  );
+
+  return (
+    <div
+      // @ts-ignore
+      ref={dragRef}
+      className={clsx(
+        'w-full flex flex-col group relative rounded-[10px]',
+        // the day view is one wide column, the picture would fill the screen
+        display === 'day' && 'max-w-[280px]',
+        box.outcome === 'ERROR' && 'ring-2 ring-red-500',
+        box.outcome === 'PUBLISHED' && 'ring-2 ring-green-500'
+      )}
+      style={{
+        opacity,
+      }}
+    >
+      {box.outcome && (
+        <div
+          className={clsx(
+            'absolute -top-[6px] -start-[6px] z-20 w-[18px] h-[18px] rounded-full flex items-center justify-center text-white text-[11px] font-bold',
+            box.outcome === 'ERROR' ? 'bg-red-600' : 'bg-green-700',
+            isMonth && 'mobile:hidden'
+          )}
+        >
+          {box.outcome === 'ERROR' ? '!' : '✓'}
+        </div>
+      )}
+      {user?.impersonate &&
+        post.creationMethod &&
+        post.creationMethod !== 'UNKNOWN' && (
+          <div className="absolute -bottom-[4px] -right-[4px] z-10">
+            <CreationMethodBadge
+              creationMethod={post.creationMethod}
+              ringColor="var(--new-bgColor)"
+            />
+          </div>
+        )}
+      <CalendarItemBar
+        {...actions}
+        post={post}
+        className={clsx(
+          isMonth && 'mobile:!h-[4px] mobile:!min-h-0 mobile:child:!hidden'
+        )}
+      />
+      <div
+        onClick={editPost}
+        className="relative w-full flex flex-col rounded-br-[10px] rounded-bl-[10px] bg-newColColor cursor-pointer"
+      >
+        {media ? (
+          <div
+            className={clsx(
+              'relative w-full aspect-video overflow-hidden [&_video]:rounded-none',
+              isMonth && 'mobile:rounded-b-[10px]',
+              isBeforeNow && 'grayscale-[0.55]'
+            )}
+          >
+            {hasExtension(media, 'mp4') ? (
+              <VideoFrame url={media} onError={onMediaError} />
+            ) : (
+              <img
+                src={media}
+                alt=""
+                loading="lazy"
+                draggable={false}
+                className="w-full h-full object-cover"
+                onError={onMediaError}
+              />
+            )}
+            {isVideo && (
+              <div
+                className={clsx(
+                  'absolute inset-0 m-auto w-[28px] h-[28px] rounded-full bg-black/60 flex items-center justify-center text-white text-[11px]',
+                  isMonth && 'mobile:hidden'
+                )}
+              >
+                ▶
+              </div>
+            )}
+          </div>
+        ) : (
+          isMonth && (
+            <div className="hidden mobile:block text-center text-[10px] leading-[22px]">
+              Aa
+            </div>
+          )
+        )}
+        <div
+          className={clsx(
+            // anywhere: a long link must not widen the column
+            'mx-[8px] mt-[7px] text-[12px] leading-[16px] text-start line-clamp-2 [overflow-wrap:anywhere]',
+            isMonth && 'mobile:sr-only'
+          )}
+        >
+          {box.display.state === 'DRAFT' &&
+          !(box.display as { pipelineItemId?: string }).pipelineItemId
+            ? t('draft', 'Draft') + ': '
+            : ''}
+          {stripHtmlValidation('none', content, false, true, false) ||
+            t('no_content', 'no content')}
+        </div>
+        {/* icons and time share one wrapping flow, so it fits any column width */}
+        <div
+          className={clsx(
+            'flex flex-wrap items-center gap-x-[5px] gap-y-[6px] p-[8px]',
+            isMonth && 'mobile:hidden'
+          )}
+        >
+          {box.channels.map((channel) => (
+            <BoxChannel
+              key={channel.post.id}
+              channel={channel}
+              showOutcome={box.outcome !== 'PUBLISHED'}
+            />
+          ))}
+          <div className="ms-auto text-newTableText text-[11px]">
+            {dayjs
+              .utc(post.publishDate)
+              .local()
+              .format(isUSCitizen() ? 'hh:mm A' : 'HH:mm')}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const BoxChannel: FC<{
+  channel: CalendarBox['channels'][number];
+  showOutcome: boolean;
+}> = ({ channel: { post, outcome }, showOutcome }) => {
+  const t = useT();
+  const label =
+    outcome === 'ERROR'
+      ? `${post.integration.name}: ${
+          post.error ||
+          t(
+            'post_publish_error',
+            'An error occurred while publishing this post'
+          )
+        }`
+      : post.integration.name;
+  return (
+    <div
+      className="relative shrink-0"
+      data-tooltip-id="tooltip"
+      data-tooltip-class-name="!max-w-[400px] break-words"
+      data-tooltip-content={label}
+    >
+      <img
+        className="w-[18px] h-[18px] rounded-[5px]"
+        src={`/icons/platforms/${post.integration.providerIdentifier}.png`}
+        alt={label}
+      />
+      {showOutcome && outcome && (
+        <div
+          className={clsx(
+            'absolute -bottom-[4px] -end-[4px] w-[11px] h-[11px] rounded-full flex items-center justify-center text-white text-[8px] font-bold',
+            outcome === 'ERROR' ? 'bg-red-600' : 'bg-green-700'
+          )}
+        >
+          {outcome === 'ERROR' ? '!' : '✓'}
+        </div>
+      )}
+    </div>
+  );
+};
 const CalendarItem: FC<{
   date: dayjs.Dayjs;
   isBeforeNow: boolean;
@@ -1329,12 +1663,7 @@ const CalendarItem: FC<{
   selectable?: boolean;
   selected?: boolean;
   toggleSelect?: () => void;
-  post: Post & {
-    integration: Integration;
-    tags: {
-      tag: Tags;
-    }[];
-  };
+  post: CalendarPost;
 }> = memo((props) => {
   const t = useT();
   const {
@@ -1355,15 +1684,11 @@ const CalendarItem: FC<{
     selected,
     toggleSelect,
   } = props;
-  const { disableXAnalytics } = useVariables();
   const user = useUser();
   const showCreationMethodBadge =
     user?.impersonate &&
     post.creationMethod &&
     post.creationMethod !== 'UNKNOWN';
-  const preview = useCallback(() => {
-    window.open(`/p/` + post.id + '?share=true', '_blank');
-  }, [post]);
   const outcome = calendarOutcomeBadge(state, post.publishDate);
   const [{ opacity }, dragRef] = useDrag(
     () => ({
@@ -1428,100 +1753,16 @@ const CalendarItem: FC<{
           />
         </div>
       )}
-      <div
-        className={clsx(
-          'text-white text-[11px] max-h-[24px] h-[24px] min-h-[24px] w-full rounded-tr-[10px] rounded-tl-[10px] flex items-center justify-center gap-[6px] px-[5px] bg-btnPrimary',
-          display === 'month' && 'mobile:hidden'
-        )}
-        style={{
-          backgroundColor: post?.tags?.[0]?.tag?.color,
-        }}
-      >
-        <div
-          className={clsx(
-            post?.tags?.[0]?.tag?.color ? 'text-shadow-tags' : '',
-            'group-hover:hidden cursor-pointer'
-          )}
-        >
-          {post.tags.map((p) => p.tag.name).join(', ')}
-        </div>
-        {copyDebugJson && (
-          <div
-            className={clsx(
-              'hidden group-hover:block hover:underline cursor-pointer',
-              post?.tags?.[0]?.tag?.color && 'text-shadow-tags'
-            )}
-            onClick={copyDebugJson}
-          >
-            <CopyDebug />
-          </div>
-        )}
-        {(state === 'PUBLISHED' || state === 'ERROR') &&
-          !post.intervalInDays &&
-          post.releaseURL?.startsWith('http') && (
-            <div
-              className={clsx(
-                'hidden group-hover:block hover:underline cursor-pointer',
-                post?.tags?.[0]?.tag?.color && 'mix-blend-difference'
-              )}
-              onClick={openPost}
-            >
-              <OpenPost />
-            </div>
-          )}{' '}
-        {((post.integration.providerIdentifier === 'x' && disableXAnalytics) || !post.releaseId) ? (
-          <></>
-        ) : post.releaseId === 'missing' && missingRelease ? (
-          <div
-            className={clsx(
-              'hidden group-hover:block hover:underline cursor-pointer',
-              post?.tags?.[0]?.tag?.color && 'text-shadow-tags'
-            )}
-            onClick={missingRelease}
-          >
-            <Statistics />
-          </div>
-        ) : post.releaseId !== 'missing' ? (
-          <div
-            className={clsx(
-              'hidden group-hover:block hover:underline cursor-pointer',
-              post?.tags?.[0]?.tag?.color && 'text-shadow-tags'
-            )}
-            onClick={statistics}
-          >
-            <Statistics />
-          </div>
-        ) : (
-          <></>
-        )}{' '}
-        <div
-          className={clsx(
-            'hidden group-hover:block hover:underline cursor-pointer',
-            post?.tags?.[0]?.tag?.color && 'text-shadow-tags'
-          )}
-          onClick={preview}
-        >
-          <Preview />
-        </div>
-        <div
-          className={clsx(
-            'hidden group-hover:block hover:underline cursor-pointer',
-            post?.tags?.[0]?.tag?.color && 'text-shadow-tags'
-          )}
-          onClick={duplicatePost}
-        >
-          <Duplicate />
-        </div>
-        <div
-          className={clsx(
-            'hidden group-hover:block hover:underline cursor-pointer text-red-500',
-            post?.tags?.[0]?.tag?.color && 'text-shadow-tags'
-          )}
-          onClick={deletePost}
-        >
-          <DeletePost />
-        </div>
-      </div>
+      <CalendarItemBar
+        post={post}
+        statistics={statistics}
+        missingRelease={missingRelease}
+        openPost={openPost}
+        duplicatePost={duplicatePost}
+        copyDebugJson={copyDebugJson}
+        deletePost={deletePost}
+        className={clsx(display === 'month' && 'mobile:hidden')}
+      />
       <div
         onClick={selectable ? toggleSelect : editPost}
         className={clsx(

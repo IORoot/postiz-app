@@ -205,3 +205,59 @@ describe('PostsRepository.getPostsList', () => {
     expect(await idsFor('all')).not.toContain('deleted-queued');
   });
 });
+
+describe('PostsRepository.getPosts', () => {
+  const query = {
+    startDate: '2020-01-01T00:00:00.000Z',
+    endDate: '2030-01-01T00:00:00.000Z',
+  } as any;
+  // returns only what is selected, as Prisma does
+  const getPosts = async (options?: any) => {
+    const stored: Row = post({
+      batchId: 'batch-1',
+      image: JSON.stringify([{ id: 'm', path: '/clip.mp4', thumbnail: '/t.jpg' }]),
+      error: null,
+      settings: '{}',
+    });
+    const findMany = async ({ select }: any) => [
+      Object.fromEntries(Object.keys(select).map((key) => [key, stored[key]])),
+    ];
+    const [row] = await new PostsRepository(
+      { model: { post: { findMany } } } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any
+    ).getPosts('org-1', query, options);
+    return row;
+  };
+
+  it('keeps the public API and agent fields as they are', async () => {
+    expect(Object.keys(await getPosts()).sort()).toEqual([
+      'content',
+      'creationMethod',
+      'error',
+      'group',
+      'id',
+      'integration',
+      'intervalInDays',
+      'publishDate',
+      'releaseId',
+      'releaseURL',
+      'settings',
+      'state',
+      'tags',
+    ]);
+  });
+
+  it('gives the calendar the batch and one thumbnail, not the attachments', async () => {
+    const row = await getPosts({ calendar: true });
+    expect(row).toMatchObject({
+      batchId: 'batch-1',
+      thumbnail: '/t.jpg',
+      isVideo: true,
+    });
+    expect(row).not.toHaveProperty('image');
+  });
+});

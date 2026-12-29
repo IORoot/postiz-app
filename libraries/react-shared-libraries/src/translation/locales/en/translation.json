@@ -1023,5 +1023,6 @@
   "editor_import_presets": "Imported {{count}} presets",
   "editor_import_presets_brand": "Imported {{count}} presets and the brand kit",
   "editor_import_failed": "This file is not a Postiz editor export",
-  "editor_storage_full": "Could not save in this browser, the storage may be full"
+  "editor_storage_full": "Could not save in this browser, the storage may be full",
+  "post_publish_error": "An error occurred while publishing this post"
 }
