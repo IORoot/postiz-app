@@ -33,17 +33,18 @@ describe('SystemStatusController', () => {
     expect(getStatus).toHaveBeenCalledWith('org-1');
   });
 
-  it.each(['USER', 'ADMIN'])('does not let %s restart a loop', async (role) => {
+  // Every workspace creator has the SUPERADMIN role, so only the user flag counts
+  it('does not let a user without the install-wide flag restart a loop', () => {
     expect(() =>
-      controller.restartLoop(orgWithRole(role), {
+      controller.restartLoop({ isSuperAdmin: false } as any, {
         loop: SystemLoop.MISSED_POSTS,
       })
     ).toThrow(ForbiddenException);
     expect(restartLoop).not.toHaveBeenCalled();
   });
 
-  it('lets a superadmin restart a loop', async () => {
-    await controller.restartLoop(orgWithRole('SUPERADMIN'), {
+  it('lets an install-wide super admin restart a loop', async () => {
+    await controller.restartLoop({ isSuperAdmin: true } as any, {
       loop: SystemLoop.MISSED_POSTS,
     });
     expect(restartLoop).toHaveBeenCalledWith('missed-posts');

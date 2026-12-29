@@ -31,7 +31,7 @@ A **Status** tab in Settings shows each part of the system with a green or red s
 17. As a workspace admin, I want one failing check not to break the others, so that the page is most useful when things are broken.
 18. As a workspace admin, I want a clear message when the backend cannot be reached, so that the tab does not just spin.
 19. As a workspace admin, I want a stopped loop to be restarted automatically, so that a failed start at boot does not stop my posts.
-20. As the workspace owner, I want a Restart button on each loop, so that I can restart one that is running but stuck.
+20. As the installation owner, I want a Restart button on each loop, so that I can restart one that is running but stuck.
 21. As a workspace admin, I want an alert when a check has failed for 5 minutes, so that short blips do not bother me.
 22. As a workspace admin, I want an alert when a post is 15 minutes overdue, so that I hear about it before my audience notices.
 23. As a workspace admin, I want one alert per problem and one when it recovers, so that I am not flooded.
@@ -47,7 +47,7 @@ A **Status** tab in Settings shows each part of the system with a green or red s
 
 - New Settings tab, shown and allowed for the same workspace roles as Clean up (admin and superadmin), checked in the controller.
 - System rows are the same for every workspace. Post rows are limited to the caller's workspace.
-- The Restart button affects the whole install, so it is limited to the superadmin role, like the orphan-files clean-up.
+- The Restart button affects the whole install, so it is limited to users with the install-wide super admin flag. The workspace superadmin role is not enough: anyone who creates a workspace gets it.
 
 ### Checks
 
