@@ -1054,8 +1054,6 @@ export class PostsService {
           } catch (err) {}
         }
       } catch (err) {}
-
-      return { id: post.id };
     }
 
     // after the delete, a published card only goes once none of its posts is left
@@ -1064,7 +1062,7 @@ export class PostsService {
       group
     );
 
-    return { error: true };
+    return post?.id ? { id: post.id } : { error: true };
   }
 
   // Runs `handler` for each requested post of the organization and collects
