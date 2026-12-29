@@ -13,7 +13,7 @@ One box per post. Each box has a coloured bar, a 16:9 image, one or two lines of
 ## User Stories
 
 1. As a social media manager, I want one box per post instead of one per channel, so that the calendar is not cluttered.
-2. As a social media manager, I want an icon for each channel in the footer, so that I can see where the post goes.
+2. As a social media manager, I want an icon for every channel in the footer, wrapping onto a new line when they do not fit, so that I can always see where the post goes.
 3. As a social media manager, I want a 16:9 image of the post in the box, so that I recognise it without opening it.
 4. As a social media manager, I want a still frame for a video, so that video posts are recognisable too.
 5. As a social media manager, I want one or two lines of text under the image, so that similar images can be told apart.
@@ -65,8 +65,8 @@ One box per post. Each box has a coloured bar, a 16:9 image, one or two lines of
 
 - Order: tag bar, 16:9 image cropped to fill, text, footer with channel icons and time.
 - Images load lazily. A video without a stored thumbnail shows a still first frame and never plays. An image that fails to load is removed from the box.
-- Channel icons that do not fit collapse into "+N", which opens the full list.
-- Phones keep a compact month cell. The mockup settles its exact look.
+- The footer wraps and never overflows sideways. Every channel icon is shown, and icons and time flow onto a new line when they do not fit, at any column width. There is no "+N" for channels.
+- Phones keep a compact month cell. The mockup settles its exact look, including "+N" for extra posts.
 - Design tokens and existing components are used; the deprecated custom colours are not.
 
 ### Outcome
@@ -116,5 +116,5 @@ One box per post. Each box has a coloured bar, a 16:9 image, one or two lines of
 
 ## Further Notes
 
-- The mockup shows week and month boxes, a partial failure, a post without media, a video, many channels and the phone month cell.
+- The mockup shows week and month boxes, a partial failure, a post without media, a video, many channels and the phone month cell. Its "+4" for extra channels is superseded: the footer wraps and shows every icon.
 - Dragging a pipeline post in the day before its slot can already leave its card stuck in "publishing". This change does not fix or worsen that; Clean up can release such cards.

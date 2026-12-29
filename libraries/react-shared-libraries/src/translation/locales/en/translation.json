@@ -1057,5 +1057,14 @@
   "system_status_posts_next": "Next due",
   "system_status_posts_overdue": "Overdue posts",
   "system_status_posts_failed": "Recently failed posts",
-  "system_status_error_log": "Open the error log"
+  "system_status_error_log": "Open the error log",
+  "post_publish_error": "An error occurred while publishing this post",
+  "connect_post": "Connect Post",
+  "delete_post_shared_channels": "These channels can only be deleted together: {{channels}}. Are you sure you want to delete this post from all of them?",
+  "channels_not_deleted": "Could not delete the post from",
+  "channels_not_moved": "These channels were not moved",
+  "other_channels_will_move": "The other channels of this post move to the new time.",
+  "post_failed_reschedule_warning": "Rescheduling will try to publish this post again to",
+  "failed_channels_check_first": "Publishing failed on {{channels}}, but the post can still be live there. Check first, to avoid a duplicate.",
+  "delete_posts_shared_channels": "Channels that can only be deleted together are deleted too, even when they are not selected."
 }

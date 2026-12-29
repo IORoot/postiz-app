@@ -16,6 +16,7 @@ import isSameOrAfter from 'dayjs/plugin/isSameOrAfter';
 import utc from 'dayjs/plugin/utc';
 import { v4 as uuidv4 } from 'uuid';
 import { CreateTagDto } from '@gitroom/nestjs-libraries/dtos/posts/create.tag.dto';
+import { calendarThumbnail } from '@gitroom/helpers/utils/posts.list.minify';
 import { shapeWebhookPosts } from '@gitroom/nestjs-libraries/database/prisma/posts/webhook.payload';
 
 dayjs.extend(isoWeek);
@@ -168,7 +169,9 @@ export class PostsRepository {
   async getPosts(
     orgId: string,
     query: GetPostsDto,
-    options?: { excludeQueuedPipeline?: boolean }
+    // the calendar gets the batch and thumbnail, and no posts still queued in a
+    // pipeline. The public API and the agent tool share this query
+    options?: { calendar?: boolean }
   ) {
     // Use the provided start and end dates directly
     const startDate = dayjs.utc(query.startDate).toDate();
@@ -199,7 +202,7 @@ export class PostsRepository {
               },
             ],
           },
-          ...(options?.excludeQueuedPipeline
+          ...(options?.calendar
             ? [
                 {
                   NOT: {
@@ -234,6 +237,7 @@ export class PostsRepository {
         group: true,
         creationMethod: true,
         settings: true,
+        ...(options?.calendar ? { batchId: true, image: true } : {}),
         tags: {
           where: {
             tag: {
@@ -256,7 +260,11 @@ export class PostsRepository {
     });
 
     return list
-      .map((post) => ({ ...post, error: curatedPostError(post.error) }))
+      .map(({ image, ...post }) => ({
+        ...post,
+        ...(options?.calendar ? calendarThumbnail(image) : {}),
+        error: curatedPostError(post.error),
+      }))
       .reduce((all, post) => {
       if (!post.intervalInDays) {
         return [...all, post];
@@ -324,6 +332,9 @@ export class PostsRepository {
 
   private get postsListSelect() {
     return {
+      batchId: true,
+      image: true,
+      error: true,
       id: true,
       content: true,
       publishDate: true,
@@ -395,7 +406,7 @@ export class PostsRepository {
   // stored as DRAFT with their creation time as publishDate, so they match by id.
   // Upcoming states (scheduled, all) are ordered by projected pipeline date in
   // the service, so this returns every matching row without paging.
-  getUpcomingPostsList(
+  async getUpcomingPostsList(
     orgId: string,
     query: GetPostsListDto,
     queuedPostIds: string[] = []
@@ -414,13 +425,19 @@ export class PostsRepository {
       publishDate: { gte: dayjs.utc().toDate() },
     };
 
-    return this._post.model.post.findMany({
+    const posts = await this._post.model.post.findMany({
       where: this.buildPostsListWhere(orgId, query, {
         OR: [scope, { id: { in: queuedPostIds } }],
       }),
       orderBy: { publishDate: 'asc' },
       select: this.postsListSelect,
     });
+
+    return posts.map(({ image, ...post }) => ({
+      ...post,
+      ...calendarThumbnail(image),
+      error: curatedPostError(post.error),
+    }));
   }
 
   async getPostsList(orgId: string, query: GetPostsListDto) {
@@ -457,16 +474,19 @@ export class PostsRepository {
         where,
         skip,
         take: limit,
-        orderBy: {
-          publishDate: orderDirection,
-        },
+        // the channels of one post share a date, the id keeps the pages apart
+        orderBy: [{ publishDate: orderDirection }, { id: 'asc' }],
         select: this.postsListSelect,
       }),
       this._post.model.post.count({ where }),
     ]);
 
     return {
-      posts,
+      posts: posts.map(({ image, ...post }) => ({
+        ...post,
+        ...calendarThumbnail(image),
+        error: curatedPostError(post.error),
+      })),
       total,
       page,
       limit,

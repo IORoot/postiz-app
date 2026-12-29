@@ -1,16 +1,21 @@
 'use client';
 
 import React, {
+  CSSProperties,
   FC,
   Fragment,
+  KeyboardEvent as ReactKeyboardEvent,
   memo,
+  MouseEvent as ReactMouseEvent,
   useCallback,
+  useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
+import { createPortal } from 'react-dom';
 import {
   CalendarContext,
-  Integrations,
   useCalendar,
   useNow,
 } from '@gitroom/frontend/components/launches/calendar.context';
@@ -35,7 +40,7 @@ import clsx from 'clsx';
 import { useFetch } from '@gitroom/helpers/utils/custom.fetch';
 import { ExistingDataContextProvider } from '@gitroom/frontend/components/launches/helpers/use.existing.data';
 import { useDrag, useDrop } from 'react-dnd';
-import { Integration, Post, State, Tags } from '@prisma/client';
+import { Post } from '@prisma/client';
 import { useAddProvider } from '@gitroom/frontend/components/launches/add.provider.component';
 import { useToaster } from '@gitroom/react/toaster/toaster';
 import { timer } from '@gitroom/helpers/utils/timer';
@@ -44,6 +49,8 @@ import isSameOrAfter from 'dayjs/plugin/isSameOrAfter';
 import isSameOrBefore from 'dayjs/plugin/isSameOrBefore';
 import { groupBy, sortBy } from 'lodash';
 import SafeImage from '@gitroom/react/helpers/safe.image';
+import { VideoFrame } from '@gitroom/react/helpers/video.frame';
+import { hasExtension } from '@gitroom/helpers/utils/has.extension';
 import { extend } from 'dayjs';
 import { isUSCitizen } from './helpers/isuscitizen.utils';
 import { StatisticsModal } from '@gitroom/frontend/components/launches/statistics';
@@ -52,7 +59,13 @@ import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import i18next from 'i18next';
 import { AddEditModal } from '@gitroom/frontend/components/new-launch/add.edit.modal';
 import { CreationMethodBadge } from '@gitroom/frontend/components/launches/creation.method.badge';
-import { calendarOutcomeBadge } from '@gitroom/frontend/components/launches/calendar.outcome';
+import {
+  alreadyWentOut,
+  CalendarBox,
+  CalendarPost,
+  groupCalendarPosts,
+  moveRequests,
+} from '@gitroom/frontend/components/launches/calendar.boxes';
 import { deleteDialog } from '@gitroom/react/helpers/delete.dialog';
 import { useVariables } from '@gitroom/react/helpers/variable.context';
 import copy from 'copy-to-clipboard';
@@ -292,35 +305,158 @@ const usePostActions = (onMutate?: () => void) => {
     [modal, t]
   );
 
-  const deletePost = useCallback(
-    (post: any) => async () => {
-      if (
-        !(await deleteDialog(
-          t(
-            'are_you_sure_you_want_to_delete_post',
-            'Are you sure you want to delete post?'
-          ),
-          undefined,
-          undefined,
-          undefined,
-          true
-        ))
-      ) {
-        return;
-      }
-
-      await fetch(`/posts/${post.group}`, {
-        method: 'DELETE',
+  // names the channels an action did not work for
+  const showFailedChannels = useCallback(
+    (title: string, names: string[]) => {
+      modal.openModal({
+        title,
+        children: (
+          <ul className="list-disc ps-[20px] text-[16px]">
+            {names.map((name, index) => (
+              <li key={index}>{name}</li>
+            ))}
+          </ul>
+        ),
       });
-
-      toaster.show(
-        t('post_deleted_successfully', 'Post deleted successfully'),
-        'success'
-      );
-
-      mutate();
     },
-    [toaster, t, fetch, mutate]
+    [modal]
+  );
+
+  // `boxPosts` are the channels that share the box with the post
+  const deletePost = useCallback(
+    (post: any, boxPosts: CalendarPost[] = [post]) =>
+      async () => {
+        const channelNames = (posts: { integration?: { name: string } }[]) =>
+          posts.map((p) => p.integration?.name).join(', ');
+        // deleting works on a group, which can hold channels that are not in
+        // this box: moved to another time, or hidden by the channel filter
+        const groups:
+          | { group: string; names: string; size: number }[]
+          | undefined = await Promise.all(
+          Object.entries(groupBy(boxPosts, 'group')).map(
+            async ([group, posts]) => {
+              const response = await fetch(`/posts/group/${group}`);
+              if (!response.ok) {
+                throw new Error(`Could not load the group ${group}`);
+              }
+              const channels = (await response.json()).posts.filter(
+                (row: any) => !row.parentPostId
+              );
+              const shared: CalendarPost[] =
+                channels.length > 1 ? channels : posts;
+              return {
+                group,
+                names: channelNames(shared),
+                size: shared.length,
+              };
+            }
+          )
+        ).catch(() => undefined);
+        if (!groups) {
+          toaster.show(
+            t('bulk_posts_failed', 'Something went wrong, please try again'),
+            'warning'
+          );
+          return;
+        }
+        let toDelete = groups;
+
+        if (groups.length > 1) {
+          toDelete = await new Promise<typeof groups>((resolve) => {
+            const choose = (chosen: typeof groups) => () => {
+              modal.closeById('delete-post-channels');
+              resolve(chosen);
+            };
+            modal.openModal({
+              id: 'delete-post-channels',
+              title: t('delete_post', 'Delete Post'),
+              onClose: () => resolve([]),
+              children: (
+                <div className="flex flex-col">
+                  <div className="text-[20px] mb-[20px] max-w-[600px]">
+                    {t(
+                      'delete_post_from_all_channels_question',
+                      'This post was created for more than one channel. Do you want to delete it from all of them?'
+                    )}
+                  </div>
+                  <div className="flex flex-col gap-[10px]">
+                    <Button type="button" onClick={choose(groups)}>
+                      {t('delete_from_all_channels', 'Delete from all channels')}
+                    </Button>
+                    {groups.map((item) => (
+                      <Button
+                        key={item.group}
+                        type="button"
+                        secondary
+                        onClick={choose([item])}
+                      >
+                        {t('delete_only_from', 'Only from')} {item.names}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+              ),
+            });
+          });
+
+          if (!toDelete.length) {
+            return;
+          }
+        } else {
+          if (
+            !(await deleteDialog(
+              groups[0].size > 1
+                ? t(
+                    'delete_post_shared_channels',
+                    'These channels can only be deleted together: {{channels}}. Are you sure you want to delete this post from all of them?',
+                    {
+                      channels: groups[0].names,
+                      interpolation: { escapeValue: false },
+                    }
+                  )
+                : t(
+                    'are_you_sure_you_want_to_delete_post',
+                    'Are you sure you want to delete post?'
+                  ),
+              undefined,
+              undefined,
+              undefined,
+              true
+            ))
+          ) {
+            return;
+          }
+        }
+
+        const failed = (
+          await Promise.all(
+            toDelete.map(async (item) => {
+              const deleted = await fetch(`/posts/${item.group}`, {
+                method: 'DELETE',
+              }).then(
+                (response) => response.ok,
+                () => false
+              );
+              return deleted ? [] : [item.names];
+            })
+          )
+        ).flat();
+
+        if (failed.length) {
+          showFailedChannels(
+            t('channels_not_deleted', 'Could not delete the post from'),
+            failed
+          );
+        } else {
+          toaster.show(
+            t('post_deleted_successfully', 'Post deleted successfully'),
+            'success'
+          );
+        }
+
+        mutate();
+      },
+    [toaster, t, fetch, mutate, modal, showFailedChannels]
   );
 
   const openStatistics = useCallback(
@@ -418,7 +554,15 @@ const usePostActions = (onMutate?: () => void) => {
     [fetch, toaster, t]
   );
 
-  return { editPost, deletePost, copyDebugJson, openStatistics, openMissingRelease, openPost };
+  return {
+    editPost,
+    deletePost,
+    copyDebugJson,
+    openStatistics,
+    openMissingRelease,
+    openPost,
+    showFailedChannels,
+  };
 };
 
 // One day view slot. Memoized, so the now line's minute tick doesn't re-render the slots
@@ -698,11 +842,14 @@ export const MonthView = () => {
     </div>
   );
 };
+
+const boxPostIds = (box: CalendarBox) =>
+  box.channels.map(({ post }) => post.id);
+
 export const ListView = () => {
   const t = useT();
   const user = useUser();
   const {
-    integrations,
     loading,
     listPosts,
     listState,
@@ -725,18 +872,16 @@ export const ListView = () => {
   // Use shared post actions hook
   const { editPost, deletePost, copyDebugJson, openStatistics, openMissingRelease, openPost } = usePostActions();
 
-  // Group posts by date
-  const groupedPosts = useMemo(() => {
-    const groups: { [key: string]: any[] } = {};
-    listPosts.forEach((post) => {
-      const dateKey = newDayjs(post.publishDate).local().format('YYYY-MM-DD');
-      if (!groups[dateKey]) {
-        groups[dateKey] = [];
-      }
-      groups[dateKey].push(post);
-    });
-    return Object.entries(groups).sort(([a], [b]) => a.localeCompare(b));
-  }, [listPosts]);
+  // Group the boxes by date, they are already in date order
+  const boxesByDate = useMemo(
+    () =>
+      Object.entries(
+        groupBy(groupCalendarPosts(listPosts), ({ display }) =>
+          newDayjs(display.publishDate).local().format('YYYY-MM-DD')
+        )
+      ),
+    [listPosts]
+  );
 
   // The selection only holds posts of the page on screen: start over whenever
   // the page, the filter or the select mode changes
@@ -807,46 +952,53 @@ export const ListView = () => {
       )}
       <div className="flex-1 relative">
         <div className="absolute start-0 top-0 w-full h-full flex flex-col overflow-auto scrollbar scrollbar-thumb-fifth scrollbar-track-newBgColor">
-          {groupedPosts.map(([dateKey, datePosts]) => (
-            <Fragment key={dateKey}>
-              <div className="text-center text-[14px] min-h-[21px] text-textColor font-[500] mt-[10px] flex justify-center items-center gap-[10px]">
-                {listSelectMode && (
-                  <Checkbox
-                    disableForm
-                    checked={datePosts.every((post) =>
-                      selectedIds.includes(post.id)
-                    )}
-                    onChange={toggleSelect(datePosts.map((post) => post.id))}
-                  />
-                )}
-                {newDayjs(dateKey).format(isUSCitizen() ? 'dddd, MMMM D, YYYY' : 'dddd, D MMMM YYYY')}
-              </div>
-              <div className="flex flex-col gap-[10px] mb-[20px] px-[10px]">
-                {datePosts.map((post) => (
-                  <CalendarItem
-                    key={post.id}
-                    display="day"
-                    isBeforeNow={false}
-                    date={newDayjs(post.publishDate)}
-                    state={post.state}
-                    statistics={openStatistics(post.id)}
-                    missingRelease={openMissingRelease(post.id)}
-                    openPost={openPost(post)}
-                    editPost={editPost(post, false)}
-                    duplicatePost={editPost(post, true)}
-                    copyDebugJson={user?.isSuperAdmin ? copyDebugJson(post) : undefined}
-                    post={post}
-                    integrations={integrations}
-                    deletePost={deletePost(post)}
-                    showTime={true}
-                    selectable={listSelectMode}
-                    selected={selectedIds.includes(post.id)}
-                    toggleSelect={toggleSelect([post.id])}
-                  />
-                ))}
-              </div>
-            </Fragment>
-          ))}
+          {boxesByDate.map(([dateKey, boxes]) => {
+            const dateIds = boxes.flatMap(boxPostIds);
+            return (
+              <Fragment key={dateKey}>
+                <div className="text-center text-[14px] min-h-[21px] text-textColor font-[500] mt-[10px] flex justify-center items-center gap-[10px]">
+                  {listSelectMode && (
+                    <Checkbox
+                      disableForm
+                      checked={dateIds.every((id) => selectedIds.includes(id))}
+                      onChange={toggleSelect(dateIds)}
+                    />
+                  )}
+                  {newDayjs(dateKey).format(isUSCitizen() ? 'dddd, MMMM D, YYYY' : 'dddd, D MMMM YYYY')}
+                </div>
+                <div className="flex flex-wrap items-start gap-[10px] mb-[20px] p-[10px]">
+                  {boxes.map((box) => {
+                    const [{ post }] = box.channels;
+                    const ids = boxPostIds(box);
+                    return (
+                      <CalendarBoxItem
+                        key={box.key}
+                        box={box}
+                        display="day"
+                        isBeforeNow={false}
+                        date={newDayjs(post.publishDate)}
+                        statistics={openStatistics}
+                        missingRelease={openMissingRelease}
+                        openPost={openPost}
+                        editPost={editPost(post, false)}
+                        duplicatePost={editPost(post, true)}
+                        copyDebugJson={
+                          user?.isSuperAdmin ? copyDebugJson(post) : undefined
+                        }
+                        deletePost={deletePost(
+                          post,
+                          box.channels.map((channel) => channel.post)
+                        )}
+                        selectable={listSelectMode}
+                        selected={ids.every((id) => selectedIds.includes(id))}
+                        toggleSelect={toggleSelect(ids)}
+                      />
+                    );
+                  })}
+                </div>
+              </Fragment>
+            );
+          })}
         </div>
       </div>
     </div>
@@ -894,9 +1046,17 @@ export const CalendarColumn: FC<{
   const fetch = useFetch();
 
   // Use shared post actions hook
-  const { editPost, deletePost, copyDebugJson, openStatistics, openMissingRelease, openPost } = usePostActions();
-  const postList = useMemo(() => {
-    return posts.filter((post) => {
+  const {
+    editPost,
+    deletePost,
+    copyDebugJson,
+    openStatistics,
+    openMissingRelease,
+    openPost,
+    showFailedChannels,
+  } = usePostActions();
+  const boxList = useMemo(() => {
+    const cellPosts = posts.filter((post) => {
       const pList = dayjs.utc(post.publishDate).local();
       const check =
         display === 'day'
@@ -908,6 +1068,7 @@ export const CalendarColumn: FC<{
           : pList.format('DD/MM/YYYY') === getDate.format('DD/MM/YYYY');
       return check;
     });
+    return groupCalendarPosts(cellPosts);
   }, [posts, display, getDate]);
   const [showAll, setShowAll] = useState(false);
   const showAllFunc = useCallback(() => {
@@ -918,10 +1079,10 @@ export const CalendarColumn: FC<{
   }, []);
   const list = useMemo(() => {
     if (showAll) {
-      return postList;
+      return boxList;
     }
-    return postList.slice(0, 3);
-  }, [postList, showAll]);
+    return boxList.slice(0, 3);
+  }, [boxList, showAll]);
 
   // currentHour comes from one shared clock, so passed hours get blocked
   // while the calendar stays open
@@ -932,36 +1093,15 @@ export const CalendarColumn: FC<{
 
   const [{ canDrop }, drop] = useDrop(() => ({
     accept: 'post',
-    drop: async (item: any) => {
+    drop: async (item: { posts: CalendarPost[] }) => {
       if (isBeforeNow) return;
 
-      // Find the post to check its state
-      const post = posts.find((p) => p.id === item.id);
-      if ((post as { pipelineItemId?: string } | undefined)?.pipelineItemId) {
-        const { status } = await fetch(
-          `/pipelines/items/${
-            (post as { pipelineItemId?: string }).pipelineItemId
-          }/schedule`,
-          {
-            method: 'POST',
-            body: JSON.stringify({
-              date: getDate.utc().format('YYYY-MM-DDTHH:mm:ss'),
-            }),
-          }
-        );
-        if (status !== 500) {
-          reloadCalendarView();
-        }
-        return;
-      }
       let action: 'schedule' | 'update' = 'schedule';
 
-      // Check if post is already published or queued in the past
-      if (
-        post &&
-        (post.state === 'PUBLISHED' ||
-          (post.state === 'QUEUE' && dayjs().isAfter(dayjs.utc(post.publishDate))))
-      ) {
+      // Check if channels are already published or queued in the past
+      const wentOut = item.posts.filter((post) => alreadyWentOut(post));
+      const wentWrong = wentOut.filter((post) => post.state === 'ERROR');
+      if (wentOut.length) {
         const whatToDo = await new Promise<'schedule' | 'update' | 'cancel'>(
           (resolve) => {
             modal.openModal({
@@ -969,13 +1109,40 @@ export const CalendarColumn: FC<{
               children: (
                 <div className="flex flex-col">
                   <div className="text-[20px] mb-[20px]">
-                    {t(
-                      'post_already_published_republish_warning',
-                      'This post was already published. Republishing will publish it again to'
-                    )}{' '}
-                    {post.integration?.name}{' '}
+                    {wentWrong.length === wentOut.length
+                      ? t(
+                          'post_failed_reschedule_warning',
+                          'Rescheduling will try to publish this post again to'
+                        )
+                      : t(
+                          'post_already_published_republish_warning',
+                          'This post was already published. Republishing will publish it again to'
+                        )}{' '}
+                    {wentOut.map((post) => post.integration.name).join(', ')}{' '}
                     {t('republish_at', 'at')} {getDate.format('DD/MM/YYYY HH:mm')}.
-                    {(!!item.interval || !!post.intervalInDays) && (
+                    {!!wentWrong.length && (
+                      <div className="mt-[10px]">
+                        {t(
+                          'failed_channels_check_first',
+                          'Publishing failed on {{channels}}, but the post can still be live there. Check first, to avoid a duplicate.',
+                          {
+                            channels: wentWrong
+                              .map((post) => post.integration.name)
+                              .join(', '),
+                            interpolation: { escapeValue: false },
+                          }
+                        )}
+                      </div>
+                    )}
+                    {wentOut.length < item.posts.length && (
+                      <div className="mt-[10px]">
+                        {t(
+                          'other_channels_will_move',
+                          'The other channels of this post move to the new time.'
+                        )}
+                      </div>
+                    )}
+                    {item.posts.some((post) => post.intervalInDays) && (
                       <div className="mt-[10px]">
                         {t(
                           'republish_recurring_note',
@@ -1023,31 +1190,49 @@ export const CalendarColumn: FC<{
         action = whatToDo;
       }
 
-      if (!item.interval) {
-        changeDate(item.id, getDate);
+      const moves = await Promise.all(
+        moveRequests(
+          item.posts,
+          getDate.utc().format('YYYY-MM-DDTHH:mm:ss'),
+          wentOut,
+          action
+        ).map(async ({ posts: moved, url, method, body }) => {
+          // a recurring post shows on several dates, only the reload moves it
+          const direct = moved.filter(
+            (post) => !post.intervalInDays && !post.pipelineItemId
+          );
+          direct.forEach((post) => changeDate(post.id, getDate));
+          const ok = await fetch(url, {
+            method,
+            body: JSON.stringify(body),
+          }).then(
+            (response) => response.ok,
+            () => false
+          );
+          if (!ok) {
+            // the reload brings no change for a post that did not move
+            direct.forEach((post) =>
+              changeDate(post.id, dayjs.utc(post.publishDate))
+            );
+          }
+          return { moved, ok };
+        })
+      );
+      const failed = moves.filter(({ ok }) => !ok);
+      if (failed.length) {
+        showFailedChannels(
+          t('channels_not_moved', 'These channels were not moved'),
+          failed.flatMap(({ moved }) =>
+            moved.map((post) => post.integration.name)
+          )
+        );
       }
-      const { status } = await fetch(`/posts/${item.id}/date`, {
-        method: 'PUT',
-        body: JSON.stringify({
-          date: getDate.utc().format('YYYY-MM-DDTHH:mm:ss'),
-          action,
-          // published posts always confirm via the modal before reaching here;
-          // for QUEUE posts the flag is a no-op on the server
-          ...(action === 'schedule' ? { republish: true } : {}),
-        }),
-      });
-      if (status !== 500) {
-        if (item.interval || action === 'schedule') {
-          reloadCalendarView();
-          return;
-        }
-        return;
-      }
+      reloadCalendarView();
     },
     collect: (monitor) => ({
       canDrop: isBeforeNow ? false : !!monitor.canDrop() && !!monitor.isOver(),
     }),
-  }), [posts, isBeforeNow]);
+  }), [posts, isBeforeNow, getDate, reloadCalendarView]);
 
   const addModal = useCallback(async () => {
     const set: any = !sets.length
@@ -1165,7 +1350,7 @@ export const CalendarColumn: FC<{
           className={clsx(
             'flex-col text-[12px] pointer w-full flex scrollbar scrollbar-thumb-tableBorder scrollbar-track-secondary',
             isBeforeNow ? 'flex-1' : 'cursor-pointer',
-            isBeforeNow && postList.length === 0 && 'col-calendar',
+            isBeforeNow && boxList.length === 0 && 'col-calendar',
             // the "Date passed" hint is wider than a phone month cell
             display === 'month' && 'mobile:before:hidden'
           )}
@@ -1175,53 +1360,57 @@ export const CalendarColumn: FC<{
               <div className="h-full w-full bg-newSettings rounded-[10px]" />
             </div>
           )}
-          {list.map((post) => (
-            <div
-              key={post.id}
-              className={clsx(
-                'text-textColor p-[2.5px] relative flex flex-col justify-center items-center'
-              )}
-            >
+          {list.map((box) => {
+            const [{ post }] = box.channels;
+            return (
               <div
-                className={clsx(
-                  'relative w-full flex flex-col items-center p-[2.5px]',
-                  display === 'month' && 'mobile:p-0'
-                )}
+                key={box.key}
+                className="text-textColor p-[2.5px] relative flex flex-col justify-center items-center"
               >
-                <CalendarItem
-                  display={display as 'day' | 'week' | 'month'}
-                  isBeforeNow={isBeforeNow}
-                  date={getDate}
-                  state={post.state}
-                  statistics={openStatistics(post.id)}
-                  missingRelease={openMissingRelease(post.id)}
-                  openPost={openPost(post)}
-                  editPost={editPost(post, false)}
-                  duplicatePost={editPost(post, true)}
-                  copyDebugJson={user?.isSuperAdmin ? copyDebugJson(post) : undefined}
-                  post={post}
-                  integrations={integrations}
-                  deletePost={deletePost(post)}
-                />
+                <div
+                  className={clsx(
+                    'relative w-full flex flex-col items-center p-[2.5px]',
+                    display === 'month' && 'mobile:p-0'
+                  )}
+                >
+                  <CalendarBoxItem
+                    box={box}
+                    display={display as 'day' | 'week' | 'month'}
+                    isBeforeNow={isBeforeNow}
+                    date={getDate}
+                    statistics={openStatistics}
+                    missingRelease={openMissingRelease}
+                    openPost={openPost}
+                    editPost={editPost(post, false)}
+                    duplicatePost={editPost(post, true)}
+                    copyDebugJson={
+                      user?.isSuperAdmin ? copyDebugJson(post) : undefined
+                    }
+                    deletePost={deletePost(
+                      post,
+                      box.channels.map((channel) => channel.post)
+                    )}
+                  />
+                </div>
               </div>
-            </div>
-          ))}
-          {!showAll && postList.length > 3 && (
+            );
+          })}
+          {!showAll && boxList.length > 3 && (
             <div
               className="text-center hover:underline py-[5px] text-textColor"
               onClick={showAllFunc}
             >
               <span className={clsx(display === 'month' && 'mobile:hidden')}>
-                {t('show_more', '+ Show more')} ({postList.length - 3})
+                {t('show_more', '+ Show more')} ({boxList.length - 3})
               </span>
               {display === 'month' && (
                 <span className="hidden mobile:inline">
-                  +{postList.length - 3}
+                  +{boxList.length - 3}
                 </span>
               )}
             </div>
           )}
-          {showAll && postList.length > 3 && (
+          {showAll && boxList.length > 3 && (
             <div
               className="text-center hover:underline py-[5px]"
               onClick={showLessFunc}
@@ -1244,7 +1433,7 @@ export const CalendarColumn: FC<{
               className={clsx(
                 display === ('month' as any)
                   ? 'flex-1 min-h-[40px] w-full'
-                  : !postList.length
+                  : !boxList.length
                   ? 'min-h-full w-full p-[5px]'
                   : 'min-h-[40px] w-full',
                 'flex items-center justify-center cursor-pointer pb-[2.5px]'
@@ -1312,276 +1501,473 @@ export const CalendarColumn: FC<{
     </div>
   );
 });
-const CalendarItem: FC<{
-  date: dayjs.Dayjs;
-  isBeforeNow: boolean;
-  editPost: () => void;
+interface CalendarItemActions {
   duplicatePost: () => void;
   copyDebugJson?: () => void;
   deletePost: () => void;
-  statistics: () => void;
-  missingRelease?: () => void;
-  openPost: () => void;
-  integrations: Integrations[];
-  state: State;
-  display: 'day' | 'week' | 'month';
-  showTime?: boolean;
-  selectable?: boolean;
-  selected?: boolean;
-  toggleSelect?: () => void;
-  post: Post & {
-    integration: Integration;
-    tags: {
-      tag: Tags;
-    }[];
-  };
-}> = memo((props) => {
-  const t = useT();
-  const {
-    editPost,
-    statistics,
-    duplicatePost,
-    copyDebugJson,
-    post,
-    date,
-    isBeforeNow,
-    state,
-    display,
-    deletePost,
-    showTime,
-    missingRelease,
-    openPost,
-    selectable,
-    selected,
-    toggleSelect,
-  } = props;
+}
+
+// What a published post links to, for the channel menu
+const usePostLinks = (post: CalendarPost) => {
   const { disableXAnalytics } = useVariables();
-  const user = useUser();
-  const showCreationMethodBadge =
-    user?.impersonate &&
-    post.creationMethod &&
-    post.creationMethod !== 'UNKNOWN';
+  const hasRelease =
+    !!post.releaseId &&
+    !(post.integration.providerIdentifier === 'x' && disableXAnalytics);
+  return {
+    canOpen:
+      (post.state === 'PUBLISHED' || post.state === 'ERROR') &&
+      !post.intervalInDays &&
+      !!post.releaseURL?.startsWith('http'),
+    canConnect: hasRelease && post.releaseId === 'missing',
+    hasStatistics: hasRelease && post.releaseId !== 'missing',
+  };
+};
+
+// The coloured bar on top of a post: its tags, on hover its actions
+const CalendarItemBar: FC<
+  CalendarItemActions & { post: CalendarPost; className?: string }
+> = ({
+  post,
+  className,
+  duplicatePost,
+  copyDebugJson,
+  deletePost,
+}) => {
   const preview = useCallback(() => {
     window.open(`/p/` + post.id + '?share=true', '_blank');
   }, [post]);
-  const outcome = calendarOutcomeBadge(state, post.publishDate);
+  return (
+    <div
+      className={clsx(
+        'text-white text-[11px] max-h-[24px] h-[24px] min-h-[24px] w-full rounded-tr-[10px] rounded-tl-[10px] flex items-center justify-center gap-[6px] px-[5px] bg-btnPrimary',
+        className
+      )}
+      style={{
+        backgroundColor: post?.tags?.[0]?.tag?.color,
+      }}
+    >
+      <div
+        className={clsx(
+          post?.tags?.[0]?.tag?.color ? 'text-shadow-tags' : '',
+          'group-hover:hidden cursor-pointer'
+        )}
+      >
+        {post.tags.map((p) => p.tag.name).join(', ')}
+      </div>
+      {copyDebugJson && (
+        <div
+          className={clsx(
+            'hidden group-hover:block hover:underline cursor-pointer',
+            post?.tags?.[0]?.tag?.color && 'text-shadow-tags'
+          )}
+          onClick={copyDebugJson}
+        >
+          <CopyDebug />
+        </div>
+      )}
+      <div
+        className={clsx(
+          'hidden group-hover:block hover:underline cursor-pointer',
+          post?.tags?.[0]?.tag?.color && 'text-shadow-tags'
+        )}
+        onClick={preview}
+      >
+        <Preview />
+      </div>
+      <div
+        className={clsx(
+          'hidden group-hover:block hover:underline cursor-pointer',
+          post?.tags?.[0]?.tag?.color && 'text-shadow-tags'
+        )}
+        onClick={duplicatePost}
+      >
+        <Duplicate />
+      </div>
+      <div
+        className={clsx(
+          'hidden group-hover:block hover:underline cursor-pointer text-red-500',
+          post?.tags?.[0]?.tag?.color && 'text-shadow-tags'
+        )}
+        onClick={deletePost}
+      >
+        <DeletePost />
+      </div>
+    </div>
+  );
+};
+
+interface BoxChannelActions {
+  statistics: (id: string) => () => void;
+  missingRelease: (id: string) => () => void;
+  openPost: (post: CalendarPost) => () => void;
+}
+
+// One post on the calendar with a footer icon for each of its channels.
+// On phones a month cell only keeps the bar and the picture.
+const CalendarBoxItem: FC<
+  CalendarItemActions & BoxChannelActions & {
+    box: CalendarBox;
+    date: dayjs.Dayjs;
+    isBeforeNow: boolean;
+    editPost: () => void;
+    display: 'day' | 'week' | 'month';
+    selectable?: boolean;
+    selected?: boolean;
+    toggleSelect?: () => void;
+  }
+> = ({
+  box,
+  date,
+  isBeforeNow,
+  editPost,
+  display,
+  selectable,
+  selected,
+  toggleSelect,
+  statistics,
+  missingRelease,
+  openPost,
+  ...actions
+}) => {
+  const t = useT();
+  const user = useUser();
+  const [{ post }] = box.channels;
+  const { thumbnail, isVideo, content } = box.display;
+  // a picture that does not load leaves the box, until the post gets another
+  const [failedMedia, setFailedMedia] = useState<string>();
+  const media = thumbnail !== failedMedia ? thumbnail : undefined;
+  const onMediaError = () => setFailedMedia(thumbnail || undefined);
+  const isMonth = display === 'month';
+
   const [{ opacity }, dragRef] = useDrag(
     () => ({
       type: 'post',
       item: {
-        id: post.id,
-        interval: !!post.intervalInDays,
+        posts: box.channels.map((channel) => channel.post),
         date,
       },
       collect: (monitor) => ({
         opacity: monitor.isDragging() ? 0 : 1,
       }),
     }),
-    []
+    [box, date]
   );
+
   return (
     <div
       // @ts-ignore
       ref={dragRef}
       className={clsx(
-        'w-full flex h-full flex-1 flex-col group',
-        'relative',
+        'w-full flex flex-col group relative rounded-[10px]',
+        // the day and list views are wide, the picture would fill the screen
+        display === 'day' && 'max-w-[280px]',
         selected
-          ? 'rounded-[10px] ring-2 ring-btnPrimary'
+          ? 'ring-2 ring-btnPrimary'
           : [
-              outcome === 'ERROR' && 'rounded-[10px] ring-2 ring-red-500',
-              outcome === 'PUBLISHED' && 'rounded-[10px] ring-2 ring-green-500',
+              box.outcome === 'ERROR' && 'ring-2 ring-red-500',
+              box.outcome === 'PUBLISHED' && 'ring-2 ring-green-500',
             ]
       )}
       style={{
         opacity,
       }}
     >
-      {outcome === 'ERROR' && (
+      {box.outcome && (
         <div
           className={clsx(
-            'absolute -top-[6px] -start-[6px] z-20 w-[18px] h-[18px] rounded-full bg-red-500 flex items-center justify-center text-white text-[11px] font-bold cursor-pointer',
-            display === 'month' && 'mobile:hidden'
-          )}
-          data-tooltip-id="tooltip"
-          data-tooltip-class-name="!max-w-[400px] break-words"
-          data-tooltip-content={post.error || 'An error occurred while publishing this post'}
-        >
-          !
-        </div>
-      )}
-      {outcome === 'PUBLISHED' && (
-        <div
-          className={clsx(
-            'absolute -top-[6px] -start-[6px] z-20 w-[18px] h-[18px] rounded-full bg-green-500 flex items-center justify-center text-white text-[11px] font-bold',
-            display === 'month' && 'mobile:hidden'
+            'absolute -top-[6px] -start-[6px] z-20 w-[18px] h-[18px] rounded-full flex items-center justify-center text-white text-[11px] font-bold',
+            box.outcome === 'ERROR' ? 'bg-red-600' : 'bg-green-700',
+            isMonth && 'mobile:hidden'
           )}
         >
-          ✓
+          {box.outcome === 'ERROR' ? '!' : '✓'}
         </div>
       )}
-      {showCreationMethodBadge && (
-        <div className="absolute -bottom-[4px] -right-[4px] z-10">
-          <CreationMethodBadge
-            creationMethod={post.creationMethod}
-            ringColor="var(--new-bgColor)"
-          />
-        </div>
-      )}
-      <div
+      {user?.impersonate &&
+        post.creationMethod &&
+        post.creationMethod !== 'UNKNOWN' && (
+          <div className="absolute -bottom-[4px] -right-[4px] z-10">
+            <CreationMethodBadge
+              creationMethod={post.creationMethod}
+              ringColor="var(--new-bgColor)"
+            />
+          </div>
+        )}
+      <CalendarItemBar
+        {...actions}
+        post={post}
         className={clsx(
-          'text-white text-[11px] max-h-[24px] h-[24px] min-h-[24px] w-full rounded-tr-[10px] rounded-tl-[10px] flex items-center justify-center gap-[6px] px-[5px] bg-btnPrimary',
-          display === 'month' && 'mobile:hidden'
+          isMonth && 'mobile:!h-[4px] mobile:!min-h-0 mobile:child:!hidden'
         )}
-        style={{
-          backgroundColor: post?.tags?.[0]?.tag?.color,
-        }}
-      >
-        <div
-          className={clsx(
-            post?.tags?.[0]?.tag?.color ? 'text-shadow-tags' : '',
-            'group-hover:hidden cursor-pointer'
-          )}
-        >
-          {post.tags.map((p) => p.tag.name).join(', ')}
-        </div>
-        {copyDebugJson && (
-          <div
-            className={clsx(
-              'hidden group-hover:block hover:underline cursor-pointer',
-              post?.tags?.[0]?.tag?.color && 'text-shadow-tags'
-            )}
-            onClick={copyDebugJson}
-          >
-            <CopyDebug />
-          </div>
-        )}
-        {(state === 'PUBLISHED' || state === 'ERROR') &&
-          !post.intervalInDays &&
-          post.releaseURL?.startsWith('http') && (
-            <div
-              className={clsx(
-                'hidden group-hover:block hover:underline cursor-pointer',
-                post?.tags?.[0]?.tag?.color && 'mix-blend-difference'
-              )}
-              onClick={openPost}
-            >
-              <OpenPost />
-            </div>
-          )}{' '}
-        {((post.integration.providerIdentifier === 'x' && disableXAnalytics) || !post.releaseId) ? (
-          <></>
-        ) : post.releaseId === 'missing' && missingRelease ? (
-          <div
-            className={clsx(
-              'hidden group-hover:block hover:underline cursor-pointer',
-              post?.tags?.[0]?.tag?.color && 'text-shadow-tags'
-            )}
-            onClick={missingRelease}
-          >
-            <Statistics />
-          </div>
-        ) : post.releaseId !== 'missing' ? (
-          <div
-            className={clsx(
-              'hidden group-hover:block hover:underline cursor-pointer',
-              post?.tags?.[0]?.tag?.color && 'text-shadow-tags'
-            )}
-            onClick={statistics}
-          >
-            <Statistics />
-          </div>
-        ) : (
-          <></>
-        )}{' '}
-        <div
-          className={clsx(
-            'hidden group-hover:block hover:underline cursor-pointer',
-            post?.tags?.[0]?.tag?.color && 'text-shadow-tags'
-          )}
-          onClick={preview}
-        >
-          <Preview />
-        </div>
-        <div
-          className={clsx(
-            'hidden group-hover:block hover:underline cursor-pointer',
-            post?.tags?.[0]?.tag?.color && 'text-shadow-tags'
-          )}
-          onClick={duplicatePost}
-        >
-          <Duplicate />
-        </div>
-        <div
-          className={clsx(
-            'hidden group-hover:block hover:underline cursor-pointer text-red-500',
-            post?.tags?.[0]?.tag?.color && 'text-shadow-tags'
-          )}
-          onClick={deletePost}
-        >
-          <DeletePost />
-        </div>
-      </div>
+      />
       <div
         onClick={selectable ? toggleSelect : editPost}
-        className={clsx(
-          'gap-[5px] w-full flex h-full flex-1 rounded-br-[10px] rounded-bl-[10px] p-[8px] text-[14px] bg-newColColor',
-          'relative',
-          display === 'month' &&
-            'mobile:p-[4px] mobile:rounded-[10px] mobile:justify-center',
-          isBeforeNow && '!grayscale'
-        )}
+        className="relative w-full flex flex-col rounded-br-[10px] rounded-bl-[10px] bg-newColColor cursor-pointer"
       >
         {selectable && (
           <div
-            className="flex items-center pe-[5px]"
+            className="flex px-[8px] pt-[8px] pb-[1px]"
             onClick={(e) => e.stopPropagation()}
           >
             <Checkbox disableForm checked={!!selected} onChange={toggleSelect} />
           </div>
         )}
-        <div className={clsx('relative min-w-[20px]')}>
-          <img
-            className="w-[20px] h-[20px] rounded-[8px]"
-            src={
-              post.integration.picture ||
-              props.integrations.find((item) => item.id === post.integration.id)
-                ?.picture ||
-              '/no-picture.jpg'
-            }
-          />
-          <img
-            className="w-[12px] h-[12px] rounded-[8px] absolute z-10 top-[10px] end-0 border border-fifth"
-            src={`/icons/platforms/${post.integration?.providerIdentifier}.png`}
-          />
-        </div>
+        {media ? (
+          <div
+            className={clsx(
+              'relative w-full aspect-video overflow-hidden [&_video]:rounded-none',
+              isMonth && 'mobile:rounded-b-[10px]',
+              isBeforeNow && 'grayscale-[0.55]'
+            )}
+          >
+            {hasExtension(media, 'mp4') ? (
+              <VideoFrame url={media} onError={onMediaError} />
+            ) : (
+              <img
+                src={media}
+                alt=""
+                loading="lazy"
+                draggable={false}
+                className="w-full h-full object-cover"
+                onError={onMediaError}
+              />
+            )}
+            {isVideo && (
+              <div
+                className={clsx(
+                  'absolute inset-0 m-auto w-[28px] h-[28px] rounded-full bg-black/60 flex items-center justify-center text-white text-[11px]',
+                  isMonth && 'mobile:hidden'
+                )}
+              >
+                ▶
+              </div>
+            )}
+          </div>
+        ) : (
+          isMonth && (
+            <div className="hidden mobile:block text-center text-[10px] leading-[22px]">
+              Aa
+            </div>
+          )
+        )}
         <div
           className={clsx(
-            'w-full flex-1 flex flex-col min-h-[40px]',
-            display === 'month' && 'mobile:hidden'
+            // anywhere: a long link must not widen the column
+            'mx-[8px] mt-[7px] text-[12px] leading-[16px] text-start line-clamp-2 [overflow-wrap:anywhere]',
+            isMonth && 'mobile:sr-only'
           )}
         >
-          <div className="text-start">
-            {state === 'DRAFT' && !(post as { pipelineItemId?: string }).pipelineItemId
-              ? t('draft', 'Draft') + ': '
-              : ''}
-          </div>
-            <div className="w-full relative">
-              <div className="absolute top-0 start-0 w-full text-ellipsis break-words line-clamp-1 text-start">
-                {stripHtmlValidation('none', post.content, false, true, false) ||
-                  t('no_content', 'no content')}
-              </div>
-            </div>
+          {box.display.state === 'DRAFT' &&
+          !box.display.pipelineItemId
+            ? t('draft', 'Draft') + ': '
+            : ''}
+          {stripHtmlValidation('none', content, false, true, false) ||
+            t('no_content', 'no content')}
         </div>
-        {showTime && (
-          <div className="text-textColor/50 text-[12px] whitespace-nowrap flex items-center">
-            {newDayjs(post.publishDate).local().format(isUSCitizen() ? 'hh:mm A' : 'HH:mm')}
+        {/* icons and time share one wrapping flow, so it fits any column width */}
+        <div
+          className={clsx(
+            'flex flex-wrap items-center gap-x-[5px] gap-y-[6px] p-[8px]',
+            isMonth && 'mobile:hidden'
+          )}
+        >
+          {box.channels.map((channel) => (
+            <BoxChannel
+              key={channel.post.id}
+              channel={channel}
+              showOutcome={box.outcome !== 'PUBLISHED'}
+              statistics={statistics}
+              missingRelease={missingRelease}
+              openPost={openPost}
+            />
+          ))}
+          <div className="ms-auto text-newTableText text-[11px]">
+            {dayjs
+              .utc(post.publishDate)
+              .local()
+              .format(isUSCitizen() ? 'hh:mm A' : 'HH:mm')}
           </div>
-        )}
+        </div>
       </div>
     </div>
   );
-});
+};
+
+// A channel icon opens a menu for its live post. Without anything to open it is
+// part of the box: the click goes on to the editor.
+const BoxChannel: FC<
+  BoxChannelActions & {
+    channel: CalendarBox['channels'][number];
+    showOutcome: boolean;
+  }
+> = ({
+  channel: { post, outcome },
+  showOutcome,
+  statistics,
+  missingRelease,
+  openPost,
+}) => {
+  const t = useT();
+  const { canOpen, canConnect, hasStatistics } = usePostLinks(post);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [menu, setMenu] = useState<CSSProperties>();
+  const label =
+    outcome === 'ERROR'
+      ? `${post.integration.name}: ${
+          post.error ||
+          t(
+            'post_publish_error',
+            'An error occurred while publishing this post'
+          )
+        }`
+      : post.integration.name;
+  const actions = [
+    ...(canOpen
+      ? [{ name: t('open_post', 'Open Post'), run: openPost(post) }]
+      : []),
+    ...(hasStatistics
+      ? [{ name: t('statistics', 'Statistics'), run: statistics(post.id) }]
+      : []),
+    ...(canConnect
+      ? [
+          {
+            name: t('connect_post', 'Connect Post'),
+            run: missingRelease(post.id),
+          },
+        ]
+      : []),
+  ];
+
+  useEffect(() => {
+    if (!menu) {
+      return;
+    }
+    menuRef.current?.querySelector('button')?.focus({ preventScroll: true });
+    // the menu is fixed on the screen, so it can't follow a scroll
+    const close = () => setMenu(undefined);
+    const closeOutside = (e: MouseEvent) => {
+      if (
+        !menuRef.current?.contains(e.target as Node) &&
+        !buttonRef.current?.contains(e.target as Node)
+      ) {
+        close();
+      }
+    };
+    document.addEventListener('mousedown', closeOutside);
+    window.addEventListener('scroll', close, true);
+    window.addEventListener('resize', close);
+    return () => {
+      document.removeEventListener('mousedown', closeOutside);
+      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('resize', close);
+    };
+  }, [menu]);
+
+  const toggleMenu = (e: ReactMouseEvent) => {
+    e.stopPropagation();
+    if (menu) {
+      setMenu(undefined);
+      return;
+    }
+    const rect = buttonRef.current!.getBoundingClientRect();
+    setMenu({
+      left: Math.max(10, Math.min(rect.left, window.innerWidth - 190)),
+      ...(rect.bottom > window.innerHeight - 110
+        ? { bottom: window.innerHeight - rect.top + 6 }
+        : { top: rect.bottom + 6 }),
+    });
+  };
+
+  const menuKeys = (e: ReactKeyboardEvent) => {
+    if (e.key === 'Escape' || e.key === 'Tab') {
+      setMenu(undefined);
+      buttonRef.current?.focus({ preventScroll: true });
+      return;
+    }
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const items = Array.from(
+        menuRef.current!.querySelectorAll<HTMLButtonElement>('button')
+      );
+      const current = items.indexOf(e.target as HTMLButtonElement);
+      items[
+        (current + (e.key === 'ArrowDown' ? 1 : -1) + items.length) %
+          items.length
+      ].focus();
+    }
+  };
+
+  return (
+    <>
+      <button
+        ref={buttonRef}
+        type="button"
+        className="relative shrink-0 rounded-[5px] outline-none focus-visible:ring-2 focus-visible:ring-btnPrimary"
+        aria-label={label}
+        {...(actions.length
+          ? {
+              'aria-haspopup': 'menu' as const,
+              'aria-expanded': !!menu,
+              onClick: toggleMenu,
+            }
+          : {})}
+        data-tooltip-id="tooltip"
+        data-tooltip-class-name="!max-w-[400px] break-words"
+        data-tooltip-content={label}
+      >
+        <img
+          className="w-[18px] h-[18px] rounded-[5px]"
+          src={`/icons/platforms/${post.integration.providerIdentifier}.png`}
+          alt=""
+          draggable={false}
+        />
+        {showOutcome && outcome && (
+          <div
+            className={clsx(
+              'absolute -bottom-[4px] -end-[4px] w-[11px] h-[11px] rounded-full flex items-center justify-center text-white text-[8px] font-bold',
+              outcome === 'ERROR' ? 'bg-red-600' : 'bg-green-700'
+            )}
+          >
+            {outcome === 'ERROR' ? '!' : '✓'}
+          </div>
+        )}
+      </button>
+      {menu &&
+        // outside the grid, whose columns clip what overflows them
+        createPortal(
+          <div
+            ref={menuRef}
+            role="menu"
+            aria-label={post.integration.name}
+            style={menu}
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={menuKeys}
+            className="fixed z-[100] w-[180px] p-[6px] flex flex-col bg-newBgColorInner text-textColor shadow-menu rounded-[8px] border border-tableBorder"
+          >
+            {actions.map(({ name, run }) => (
+              <button
+                key={name}
+                type="button"
+                role="menuitem"
+                tabIndex={-1}
+                className="px-[10px] py-[8px] text-[14px] text-start rounded-[6px] outline-none hover:bg-tableBorder focus:bg-tableBorder"
+                onClick={() => {
+                  setMenu(undefined);
+                  buttonRef.current?.focus({ preventScroll: true });
+                  run();
+                }}
+              >
+                {name}
+              </button>
+            ))}
+          </div>,
+          document.body
+        )}
+    </>
+  );
+};
+
 const DebugJsonModal: FC<{ post: any }> = ({ post }) => {
   const t = useT();
   const fetch = useFetch();
@@ -1691,45 +2077,6 @@ const Preview = () => {
     </svg>
   );
 };
-const OpenPost = () => {
-  const t = useT();
-  return (
-    <svg
-      xmlns="http://www.w3.org/2000/svg"
-      width="15"
-      height="15"
-      viewBox="0 0 24 24"
-      fill="none"
-      data-tooltip-id="tooltip"
-      data-tooltip-content={t('open_post', 'Open Post')}
-    >
-      <path
-        d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2Zm6.93 6h-2.95a15.65 15.65 0 0 0-1.38-3.56A8.03 8.03 0 0 1 18.93 8ZM12 4.04c.83 1.2 1.48 2.53 1.91 3.96h-3.82c.43-1.43 1.08-2.76 1.91-3.96ZM4.26 14C4.1 13.36 4 12.69 4 12s.1-1.36.26-2h3.38c-.08.66-.14 1.32-.14 2s.06 1.34.14 2H4.26Zm.82 2h2.95c.32 1.25.78 2.45 1.38 3.56A7.99 7.99 0 0 1 5.08 16Zm2.95-8H5.08a7.99 7.99 0 0 1 4.33-3.56A15.65 15.65 0 0 0 8.03 8ZM12 19.96c-.83-1.2-1.48-2.53-1.91-3.96h3.82c-.43 1.43-1.08 2.76-1.91 3.96ZM14.34 14H9.66c-.09-.66-.16-1.32-.16-2s.07-1.35.16-2h4.68c.09.65.16 1.32.16 2s-.07 1.34-.16 2Zm.25 5.56c.6-1.11 1.06-2.31 1.38-3.56h2.95a8.03 8.03 0 0 1-4.33 3.56ZM16.36 14c.08-.66.14-1.32.14-2s-.06-1.34-.14-2h3.38c.16.64.26 1.31.26 2s-.1 1.36-.26 2h-3.38Z"
-        fill="currentColor"
-      />
-    </svg>
-  );
-};
-export const Statistics = () => {
-  const t = useT();
-  return (
-    <svg
-      xmlns="http://www.w3.org/2000/svg"
-      width="15"
-      height="15"
-      viewBox="0 0 32 32"
-      fill="none"
-      data-tooltip-id="tooltip"
-      data-tooltip-content={t('post_statistics', 'Post Statistics')}
-    >
-      <path
-        d="M28 25H27V5C27 4.73478 26.8946 4.48043 26.7071 4.29289C26.5196 4.10536 26.2652 4 26 4H19C18.7348 4 18.4804 4.10536 18.2929 4.29289C18.1054 4.48043 18 4.73478 18 5V10H12C11.7348 10 11.4804 10.1054 11.2929 10.2929C11.1054 10.4804 11 10.7348 11 11V16H6C5.73478 16 5.48043 16.1054 5.29289 16.2929C5.10536 16.4804 5 16.7348 5 17V25H4C3.73478 25 3.48043 25.1054 3.29289 25.2929C3.10536 25.4804 3 25.7348 3 26C3 26.2652 3.10536 26.5196 3.29289 26.7071C3.48043 26.8946 3.73478 27 4 27H28C28.2652 27 28.5196 26.8946 28.7071 26.7071C28.8946 26.5196 29 26.2652 29 26C29 25.7348 28.8946 25.4804 28.7071 25.2929C28.5196 25.1054 28.2652 25 28 25ZM20 6H25V25H20V6ZM13 12H18V25H13V12ZM7 18H11V25H7V18Z"
-        fill="currentColor"
-      />
-    </svg>
-  );
-};
-
 export const DeletePost = () => {
   const t = useT();
   return (

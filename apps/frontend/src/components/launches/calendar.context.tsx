@@ -14,7 +14,8 @@ import {
 import dayjs from 'dayjs';
 import useSWR from 'swr';
 import { useFetch } from '@gitroom/helpers/utils/custom.fetch';
-import { Post, Integration, Tags } from '@prisma/client';
+import { Post } from '@prisma/client';
+import { CalendarPost } from '@gitroom/frontend/components/launches/calendar.boxes';
 import { useSearchParams } from 'next/navigation';
 import isoWeek from 'dayjs/plugin/isoWeek';
 import weekOfYear from 'dayjs/plugin/weekOfYear';
@@ -48,14 +49,7 @@ export const CalendarContext = createContext({
     refreshNeeded?: boolean;
   })[],
   trendings: [] as string[],
-  posts: [] as Array<
-    Post & {
-      integration: Integration;
-      tags: {
-        tag: Tags;
-      }[];
-    }
-  >,
+  posts: [] as CalendarPost[],
   reloadCalendarView: () => {
     /** empty **/
   },
@@ -72,14 +66,7 @@ export const CalendarContext = createContext({
     /** empty **/
   },
   // List view specific
-  listPosts: [] as Array<
-    Post & {
-      integration: Integration;
-      tags: {
-        tag: Tags;
-      }[];
-    }
-  >,
+  listPosts: [] as CalendarPost[],
   listPage: 0,
   listTotalPages: 0,
   setListPage: (page: number) => {

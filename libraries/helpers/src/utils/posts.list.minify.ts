@@ -1,5 +1,6 @@
 // Key mappings for minifying post list/calendar responses to reduce payload size.
 // Both backend (minify) and frontend (expand) import from here.
+import { hasExtension } from '@gitroom/helpers/utils/has.extension';
 
 const POST_LIST_KEYS: Record<string, string> = {
   posts: 'p',
@@ -26,6 +27,9 @@ const POST_ITEM_KEYS: Record<string, string> = {
   intervalInDays: 'iv',
   actualDate: 'ad',
   creationMethod: 'cm',
+  batchId: 'b',
+  thumbnail: 'th',
+  isVideo: 'v',
 };
 
 const INTEGRATION_KEYS: Record<string, string> = {
@@ -63,6 +67,22 @@ function reverseMap(keyMap: Record<string, string>) {
     reversed[value] = key;
   }
   return reversed;
+}
+
+// The calendar shows one picture per post: the stored thumbnail of the first
+// attachment or, without one, the attachment itself.
+export function calendarThumbnail(image?: string | null): {
+  thumbnail: string | null;
+  isVideo: boolean;
+} {
+  let first: { path?: string; thumbnail?: string } | undefined;
+  try {
+    first = JSON.parse(image || '[]')?.[0];
+  } catch (err) {}
+  return {
+    thumbnail: first?.thumbnail || first?.path || null,
+    isVideo: hasExtension(first?.path, 'mp4'),
+  };
 }
 
 function minifyPostItem(post: any) {
