@@ -8,6 +8,7 @@ import {
   escape as escapeHtml,
   groupBy,
   mapValues,
+  maxBy,
   minBy,
   uniq,
 } from 'lodash';
@@ -69,15 +70,19 @@ const MONITOR_LOCK_MS = 50 * 1000;
 const PROBLEMS_KEY = 'system-status:problems';
 const OVERDUE_KEY = 'system-status:overdue';
 const ALERT_AFTER_MS = 5 * 60 * 1000;
-// An alerted problem is over after 5 ok readings in a row, a minute apart. One is not
-// enough: a loop that starts a fresh history looks ok until its first check
-// fails, which takes the scheduler up to 2 minutes.
-// shortcut: a missed-post check that hangs can look ok for 10 minutes after its
-// daily reset, raise this if that gives false recoveries.
-const RECOVERED_AFTER = 5;
+// A longer gap between two problem readings is not one continuous problem
+const SAME_PROBLEM_MS = 3 * 60 * 1000;
+// An alerted problem is over after this many ok readings in a row, a minute
+// apart. One is not enough: a loop that starts a fresh history looks ok until its
+// first check fails. That takes the scheduler up to 2 minutes, and a missed-post
+// check that hangs 10 minutes.
+const recoveredAfter = (key: string) =>
+  key === SystemLoop.MISSED_POSTS ? 12 : 5;
 
 export interface SystemProblem {
   firstSeen: string;
+  // the last problem reading
+  lastSeen: string;
   // since the last problem reading
   okReadings: number;
   // The admins were told. Without it, one ok reading ends the problem.
@@ -386,7 +391,7 @@ export class SystemStatusService {
       // No row, or turned off: there is nothing left to be wrong
       if (!state || state === 'off') {
         delete problems[key];
-      } else if (okReadings >= (problem.alerted ? RECOVERED_AFTER : 1)) {
+      } else if (okReadings >= (problem.alerted ? recoveredAfter(key) : 1)) {
         delete problems[key];
         if (problem.alerted) {
           recovered.push(key);
@@ -397,7 +402,14 @@ export class SystemStatusService {
     }
     const failing = rows.filter(({ key }) => states.get(key) === 'problem');
     for (const { key } of failing) {
-      problems[key] ||= { firstSeen: new Date().toISOString(), okReadings: 0 };
+      const known = problems[key];
+      const lastSeen = new Date().toISOString();
+      problems[key] =
+        known &&
+        (known.alerted ||
+          Date.now() - Date.parse(known.lastSeen) <= SAME_PROBLEM_MS)
+          ? { ...known, lastSeen }
+          : { firstSeen: lastSeen, lastSeen, okReadings: 0 };
     }
     // Until it is known who to tell, a problem stays due
     const started = failing.filter(
@@ -789,10 +801,38 @@ export class SystemStatusService {
         };
   }
 
+  // Recurring posts at their latest and next time
+  private async recurringPosts(org: string) {
+    const posts = await this._systemStatusRepository.getRecurringPosts(org);
+    return posts.map(({ state, intervalInDays, ...post }) => {
+      const first = post.publishDate.getTime();
+      const interval = intervalInDays! * 24 * 60 * 60 * 1000;
+      const latest =
+        first + Math.floor((Date.now() - first) / interval) * interval;
+      return {
+        wentOut: state === 'PUBLISHED',
+        latest: { ...post, publishDate: new Date(latest) },
+        next: { ...post, publishDate: new Date(latest + interval) },
+      };
+    });
+  }
+
   private async lastPublished(
     org: string
   ): Promise<Omit<SystemStatusRow, 'key'>> {
-    const post = await this._systemStatusRepository.getLastPublishedPost(org);
+    const [published, recurring] = await Promise.all([
+      this._systemStatusRepository.getLastPublishedPost(org),
+      this.recurringPosts(org),
+    ]);
+    const post = maxBy(
+      [
+        ...(published ? [published] : []),
+        ...recurring
+          .filter(({ wentOut }) => wentOut)
+          .map(({ latest }) => latest),
+      ],
+      'publishDate'
+    );
     return {
       state: 'ok',
       reason: post
@@ -803,10 +843,15 @@ export class SystemStatusService {
   }
 
   private async nextDue(org: string): Promise<Omit<SystemStatusRow, 'key'>> {
-    const [scheduled, pipelines] = await Promise.all([
+    const [once, recurring, pipelines] = await Promise.all([
       this._systemStatusRepository.getNextScheduledPost(org),
+      this.recurringPosts(org),
       this._pipelineRepository.getActivePipelinesForCalendar(org),
     ]);
+    const scheduled = minBy(
+      [...(once ? [once] : []), ...recurring.map(({ next }) => next)],
+      'publishDate'
+    );
     const projected = minBy(
       [...getQueuedPipelinePostDates(pipelines, new Date())],
       ([, date]) => date.getTime()

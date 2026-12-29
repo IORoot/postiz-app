@@ -111,6 +111,19 @@ export class SystemStatusRepository {
     });
   }
 
+  // Their publishDate stays the first one
+  getRecurringPosts(org: string) {
+    return this._post.model.post.findMany({
+      where: {
+        ...topLevelPosts(org),
+        state: { in: ['QUEUE', 'PUBLISHED'] },
+        intervalInDays: { gt: 0 },
+        publishDate: { lte: new Date() },
+      },
+      select: { ...statusPostSelect, state: true, intervalInDays: true },
+    });
+  }
+
   getPost(org: string, id: string) {
     return this._post.model.post.findFirst({
       where: { id, organizationId: org, deletedAt: null },

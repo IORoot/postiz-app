@@ -852,8 +852,47 @@ describe('SystemStatusService monitor', () => {
     const problems = await minute(setup(options).service);
 
     expect(problems).toEqual({
-      orchestrator: { firstSeen: '2026-12-29T12:00:00.000Z', okReadings: 0 },
+      orchestrator: {
+        firstSeen: '2026-12-29T12:00:00.000Z',
+        lastSeen: '2026-12-29T12:01:00.000Z',
+        okReadings: 0,
+      },
     });
+  });
+
+  it('counts a problem from the start again after a gap without readings', async () => {
+    const options = { queues: orchestratorGone };
+    await minute(setup(options).service);
+    await jest.advanceTimersByTimeAsync(6 * 60 * 1000);
+    const { service, notifications } = setup(options);
+    const problems = await minute(service);
+
+    expect(problems!.orchestrator.firstSeen).toBe('2026-12-29T12:07:00.000Z');
+    expect(notifications.adminNotification).not.toHaveBeenCalled();
+  });
+
+  it('does not call a missed-post check recovered while a new run can still hang', async () => {
+    const problem = {
+      firstSeen: '2026-12-29T11:00:00.000Z',
+      lastSeen: '2026-12-29T11:59:00.000Z',
+      okReadings: 0,
+      alerted: true,
+    };
+    store.set(
+      'system-status:problems',
+      JSON.stringify({ 'missed-posts': problem })
+    );
+    const system = setup();
+    setWorkers(system);
+    const { service } = system;
+    await minutes(service, 11);
+    expect(
+      JSON.parse(store.get('system-status:problems')!)['missed-posts']
+    ).toBeDefined();
+    await minute(service);
+    expect(
+      JSON.parse(store.get('system-status:problems')!)['missed-posts']
+    ).toBeUndefined();
   });
 
   it('clears an alerted problem after 5 ok readings in a row, not before', async () => {
@@ -1361,8 +1400,9 @@ const matches = (value: any, condition: any): boolean => {
   if (condition === null || typeof condition !== 'object') {
     return (value ?? null) === condition;
   }
-  const { gte, lt, lte, ...nested } = condition;
+  const { gt, gte, lt, lte, ...nested } = condition;
   return (
+    (gt === undefined || value > gt) &&
     (!gte || value >= gte) &&
     (!lt || value < lt) &&
     (!lte || value <= lte) &&
@@ -1511,6 +1551,38 @@ describe('SystemStatusService posts', () => {
     expect(row('posts:next').posts).toEqual([
       expect.objectContaining({ id: 'next', channel: 'Renamed' }),
     ]);
+  });
+
+  it('shows recurring posts at their latest and next time', async () => {
+    const DAY = 24 * 60;
+    const { ids, row } = await setupPosts([
+      post({
+        id: 'daily',
+        state: 'PUBLISHED',
+        intervalInDays: 1,
+        publishDate: minutesAgo(20 * DAY + 60),
+      }),
+      post({
+        id: 'once',
+        state: 'PUBLISHED',
+        publishDate: minutesAgo(2 * DAY),
+      }),
+      post({ id: 'later', publishDate: minutesAgo(-3 * DAY) }),
+    ]).status();
+
+    expect(row('posts:last').posts).toEqual([
+      expect.objectContaining({
+        id: 'daily',
+        publishDate: '2026-12-29T11:00:00.000Z',
+      }),
+    ]);
+    expect(row('posts:next').posts).toEqual([
+      expect.objectContaining({
+        id: 'daily',
+        publishDate: '2026-12-30T11:00:00.000Z',
+      }),
+    ]);
+    expect(ids('posts:overdue')).toEqual([]);
   });
 
   // 2026-12-29 is a Tuesday and the slot is at 12:30 UTC, half an hour from now
