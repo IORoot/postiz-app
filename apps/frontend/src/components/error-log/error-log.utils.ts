@@ -27,6 +27,24 @@ export const buildErrorLogQuery = (filters: ErrorLogFilters) => {
   return params.toString();
 };
 
+export interface ContainerLogFilters {
+  source: string;
+  errorsOnly: boolean;
+  search: string;
+}
+
+// Query string for GET /error-log/containers/log
+export const buildContainerLogQuery = (filters: ContainerLogFilters) => {
+  const params = new URLSearchParams({ source: filters.source });
+  if (filters.errorsOnly) {
+    params.set('errorsOnly', 'true');
+  }
+  if (filters.search) {
+    params.set('search', filters.search);
+  }
+  return params.toString();
+};
+
 // The post's current state, shown beside its error. A post that was later
 // published is reported as resolved.
 export const errorLogPostStatus = (post: {

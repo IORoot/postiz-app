@@ -17,6 +17,9 @@ services:
       IS_GENERAL: 'true'
       DISABLE_REGISTRATION: 'false'
 
+      # Lets super admins read the container logs on the Error log page. Remove it to turn that off.
+      DOCKER_PROXY_URL: 'http://postiz-docker-proxy:2375'
+
       # === Storage Settings
       STORAGE_PROVIDER: 'local'
       UPLOAD_DIRECTORY: '/uploads'
@@ -139,6 +142,7 @@ services:
     networks:
       - postiz-network
       - temporal-network
+      - docker-proxy-network
     depends_on:
       postiz-postgres:
         condition: service_healthy
@@ -177,6 +181,28 @@ services:
       - postiz-redis-data:/data
     networks:
       - postiz-network
+
+  # The Docker socket controls the whole server, so Postiz only reaches this proxy.
+  # It allows listing containers and reading their logs, nothing else.
+  postiz-docker-proxy:
+    image: wollomatic/socket-proxy:1.14.0
+    container_name: postiz-docker-proxy
+    restart: always
+    # The socket belongs to root, and the id of its group differs per server
+    user: '0:0'
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    command:
+      - '-listenip=0.0.0.0'
+      - '-allowfrom=postiz'
+      - '-allowGET=(/containers/json|/containers/[a-f0-9]+/logs)'
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - docker-proxy-network
 
   # For Application Monitoring / Debugging
   spotlight:
@@ -297,3 +323,5 @@ networks:
   temporal-network:
     driver: bridge
     name: temporal-network
+  docker-proxy-network:
+    internal: true

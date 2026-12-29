@@ -1,4 +1,5 @@
 import {
+  buildContainerLogQuery,
   buildErrorLogQuery,
   errorLogPostStatus,
   formatErrorLogBody,
@@ -80,5 +81,27 @@ describe('formatErrorLogBody', () => {
     expect(formatErrorLogBody('plain text failure')).toBe(
       'plain text failure'
     );
+  });
+});
+
+describe('buildContainerLogQuery', () => {
+  it('sends only the source when no filter is set', () => {
+    expect(
+      buildContainerLogQuery({
+        source: 'postiz:backend',
+        errorsOnly: false,
+        search: '',
+      })
+    ).toBe('source=postiz%3Abackend');
+  });
+
+  it('adds errors only and the search when set', () => {
+    expect(
+      buildContainerLogQuery({
+        source: 'temporal',
+        errorsOnly: true,
+        search: 'a&b',
+      })
+    ).toBe('source=temporal&errorsOnly=true&search=a%26b');
   });
 });
