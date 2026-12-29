@@ -5,8 +5,10 @@ import { useUser } from '@gitroom/frontend/components/layout/user.context';
 import { Button } from '@gitroom/react/form/button';
 import { LoadingComponent } from '@gitroom/frontend/components/layout/loading';
 import { useIntegrationList } from '@gitroom/frontend/components/launches/helpers/use.integration.list';
+import { ContainerLog } from '@gitroom/frontend/components/error-log/container-log.component';
 import {
   ErrorLogItem,
+  useContainerLogSources,
   useErrorLog,
   useErrorLogPlatforms,
 } from '@gitroom/frontend/components/error-log/use.error.log';
@@ -78,6 +80,13 @@ export const ErrorLogComponent: FC = () => {
   const { data: integrations } = useIntegrationList();
   const { data: errorPlatforms } = useErrorLogPlatforms(isAdmin);
 
+  // Container logs cover the whole install, so not for workspace admins
+  const { data: sources, error: sourcesError } = useContainerLogSources(
+    isAdmin && !!user?.isSuperAdmin
+  );
+
+  // empty is the post errors
+  const [source, setSource] = useState('');
   const [page, setPage] = useState(0);
   const [integrationId, setIntegrationId] = useState('');
   const [platform, setPlatform] = useState('');
@@ -97,6 +106,33 @@ export const ErrorLogComponent: FC = () => {
     );
   }
 
+  const sourceFilter = !!sources?.length && (
+    <div className="flex flex-col gap-[6px]">
+      <label htmlFor="error-log-source" className="text-[12px] opacity-70">
+        Source
+      </label>
+      <select
+        id="error-log-source"
+        value={source}
+        onChange={(e) => setSource(e.target.value)}
+        className="bg-newBgColorInner h-[38px] border border-newTableBorder rounded-[8px] px-[10px] text-[14px] text-textColor min-w-[180px]"
+      >
+        <option value="">Post errors</option>
+        {sources.map((s) => (
+          <option key={s.key} value={s.key}>
+            {s.label}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+
+  if (source) {
+    return (
+      <ContainerLog key={source} source={source} sourceFilter={sourceFilter} />
+    );
+  }
+
   const platforms = errorPlatforms || [];
 
   const resetPage = () => setPage(0);
@@ -113,6 +149,7 @@ export const ErrorLogComponent: FC = () => {
       </div>
 
       <div className="flex flex-wrap gap-[12px] items-end bg-newBgColorInner border border-newTableBorder rounded-[8px] p-[12px]">
+        {sourceFilter}
         <div className="flex flex-col gap-[6px]">
           <div className="text-[12px] opacity-70">Channel</div>
           <select
@@ -190,6 +227,13 @@ export const ErrorLogComponent: FC = () => {
           Clear filters
         </Button>
       </div>
+
+      {sourcesError && (
+        <div className="text-[13px] opacity-70">
+          Container logs are unavailable: Postiz could not read them from
+          Docker.
+        </div>
+      )}
 
       {isLoading ? (
         <LoadingComponent />

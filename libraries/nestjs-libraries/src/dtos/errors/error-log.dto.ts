@@ -1,8 +1,10 @@
 import {
+  IsBoolean,
   IsDateString,
   IsNumber,
   IsOptional,
   IsString,
+  MaxLength,
   Min,
 } from 'class-validator';
 import { Transform } from 'class-transformer';
@@ -31,4 +33,21 @@ export class GetErrorLogDto {
   @IsOptional()
   @IsDateString()
   to?: string;
+}
+
+export class GetContainerLogDto {
+  // a key from the container log sources
+  @IsString()
+  @MaxLength(200)
+  source: string;
+
+  @IsOptional()
+  @IsBoolean()
+  @Transform(({ value }) => value === true || value === 'true')
+  errorsOnly?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  search?: string;
 }
