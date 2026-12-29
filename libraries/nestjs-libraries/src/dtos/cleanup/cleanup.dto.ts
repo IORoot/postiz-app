@@ -9,6 +9,7 @@ export enum CleanupAction {
   MEDIA_SOFT_DELETE = 'media_soft_delete',
   MEDIA_PURGE_REMOVED = 'media_purge_removed',
   MEDIA_DELETE_ALL = 'media_delete_all',
+  EMPTY_ITEMS_REMOVE = 'empty_items_remove',
   STUCK_ITEMS_RELEASE = 'stuck_items_release',
   STALE_WORKFLOWS_TERMINATE = 'stale_workflows_terminate',
   ORPHAN_FILES_DELETE = 'orphan_files_delete',
