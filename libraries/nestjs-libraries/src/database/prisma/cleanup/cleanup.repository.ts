@@ -170,7 +170,8 @@ export class CleanupRepository {
   }
 
   // Hides the live posts the way the calendar does, and takes their queue
-  // items out of the pipeline so a slot can't claim a deleted post
+  // items out of the pipeline so a slot can't claim a deleted post and no
+  // published card is left empty
   softDeletePosts(org: string): Promise<CleanupResult> {
     return this.transaction(async (tx) => {
       const now = new Date();
@@ -181,7 +182,7 @@ export class CleanupRepository {
       const items = await tx.pipelineQueueItem.updateMany({
         where: {
           ...this.queueItemWhere(org, false),
-          status: { in: ['QUEUED', 'FAILED'] },
+          status: { in: ['QUEUED', 'FAILED', 'PUBLISHED'] },
           deletedAt: null,
         },
         data: { status: 'REMOVED', deletedAt: now },

@@ -1023,6 +1023,11 @@ export class PostsService {
       } catch (err) {}
     }
 
+    await this._pipelineRepository.removeEmptyPublishedQueueItemByGroup(
+      orgId,
+      group
+    );
+
     return { error: true };
   }
 
