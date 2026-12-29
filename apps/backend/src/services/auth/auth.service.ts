@@ -10,6 +10,8 @@ import dayjs from 'dayjs';
 import { ForgotReturnPasswordDto } from '@gitroom/nestjs-libraries/dtos/auth/forgot-return.password.dto';
 import { EmailService } from '@gitroom/nestjs-libraries/services/email.service';
 import { NewsletterService } from '@gitroom/nestjs-libraries/newsletter/newsletter.service';
+import { ioRedis } from '@gitroom/nestjs-libraries/redis/redis.service';
+import { makeSecureId } from '@gitroom/nestjs-libraries/services/make.secure.id';
 
 @Injectable()
 export class AuthService {
@@ -144,7 +146,11 @@ export class AuthService {
     userAgent: string
   ) {
     const providerInstance = this._providerManager.getProvider(provider);
-    const providerUser = await providerInstance.getUser(body.providerToken);
+    const providerToken = await this.loadProviderToken(
+      provider,
+      body.providerToken
+    );
+    const providerUser = await providerInstance.getUser(providerToken);
 
     if (!providerUser) {
       throw new Error('Invalid provider token');
@@ -183,7 +189,7 @@ export class AuthService {
 
     try {
       if (providerInstance?.postRegistration) {
-        await providerInstance.postRegistration(body.providerToken, create.id);
+        await providerInstance.postRegistration(providerToken, create.id);
       }
     } catch (err) {
       // Don't fail registration if postRegistration fails
@@ -358,7 +364,24 @@ export class AuthService {
       return { jwt: await this.jwt(checkExists) };
     }
 
-    return { token };
+    return { token: await this.storeProviderToken(provider, token) };
+  }
+
+  private async storeProviderToken(provider: string, token: string) {
+    const id = makeSecureId(64);
+    await ioRedis.set(`providerToken:${provider}:${id}`, token, 'EX', 3600);
+    return id;
+  }
+
+  private async loadProviderToken(provider: string, id: string) {
+    const token = id
+      ? await ioRedis.get(`providerToken:${provider}:${id}`)
+      : null;
+    if (!token) {
+      throw new Error('Invalid provider token');
+    }
+
+    return token;
   }
 
   private async jwt(user: User) {

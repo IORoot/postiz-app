@@ -1365,6 +1365,20 @@ export class PostsService {
     const batchId = uuidv4();
     let publishedPipelineItemIdToDetach: string | undefined;
     for (const post of body.posts) {
+      // the posts to update can't belong to another organization, an id that
+      // doesn't exist yet is a new post (the editor makes one for every post)
+      const postIds = [
+        ...new Set((post.value || []).map((p) => p.id).filter(Boolean)),
+      ];
+      if (
+        postIds.length &&
+        (await this._postRepository.countPostsOfOtherOrganizations(
+          orgId,
+          postIds
+        ))
+      ) {
+        throw new NotFoundException('Post not found');
+      }
       const queuedPipelineItem = post.group
         ? await this._postRepository.getPipelineQueueItemForGroup(
             orgId,
