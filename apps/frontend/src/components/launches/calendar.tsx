@@ -10,7 +10,6 @@ import React, {
 } from 'react';
 import {
   CalendarContext,
-  Integrations,
   useCalendar,
   useNow,
 } from '@gitroom/frontend/components/launches/calendar.context';
@@ -35,7 +34,7 @@ import clsx from 'clsx';
 import { useFetch } from '@gitroom/helpers/utils/custom.fetch';
 import { ExistingDataContextProvider } from '@gitroom/frontend/components/launches/helpers/use.existing.data';
 import { useDrag, useDrop } from 'react-dnd';
-import { Post, State } from '@prisma/client';
+import { Post } from '@prisma/client';
 import { useAddProvider } from '@gitroom/frontend/components/launches/add.provider.component';
 import { useToaster } from '@gitroom/react/toaster/toaster';
 import { timer } from '@gitroom/helpers/utils/timer';
@@ -59,7 +58,6 @@ import {
   CalendarPost,
   groupCalendarPosts,
 } from '@gitroom/frontend/components/launches/calendar.boxes';
-import { calendarOutcomeBadge } from '@gitroom/frontend/components/launches/calendar.outcome';
 import { deleteDialog } from '@gitroom/react/helpers/delete.dialog';
 import { useVariables } from '@gitroom/react/helpers/variable.context';
 import copy from 'copy-to-clipboard';
@@ -705,11 +703,14 @@ export const MonthView = () => {
     </div>
   );
 };
+
+const boxPostIds = (box: CalendarBox) =>
+  box.channels.map(({ post }) => post.id);
+
 export const ListView = () => {
   const t = useT();
   const user = useUser();
   const {
-    integrations,
     loading,
     listPosts,
     listState,
@@ -732,18 +733,16 @@ export const ListView = () => {
   // Use shared post actions hook
   const { editPost, deletePost, copyDebugJson, openStatistics, openMissingRelease, openPost } = usePostActions();
 
-  // Group posts by date
-  const groupedPosts = useMemo(() => {
-    const groups: { [key: string]: any[] } = {};
-    listPosts.forEach((post) => {
-      const dateKey = newDayjs(post.publishDate).local().format('YYYY-MM-DD');
-      if (!groups[dateKey]) {
-        groups[dateKey] = [];
-      }
-      groups[dateKey].push(post);
-    });
-    return Object.entries(groups).sort(([a], [b]) => a.localeCompare(b));
-  }, [listPosts]);
+  // Group the boxes by date, they are already in date order
+  const boxesByDate = useMemo(
+    () =>
+      Object.entries(
+        groupBy(groupCalendarPosts(listPosts), ({ display }) =>
+          newDayjs(display.publishDate).local().format('YYYY-MM-DD')
+        )
+      ),
+    [listPosts]
+  );
 
   // The selection only holds posts of the page on screen: start over whenever
   // the page, the filter or the select mode changes
@@ -814,46 +813,50 @@ export const ListView = () => {
       )}
       <div className="flex-1 relative">
         <div className="absolute start-0 top-0 w-full h-full flex flex-col overflow-auto scrollbar scrollbar-thumb-fifth scrollbar-track-newBgColor">
-          {groupedPosts.map(([dateKey, datePosts]) => (
-            <Fragment key={dateKey}>
-              <div className="text-center text-[14px] min-h-[21px] text-textColor font-[500] mt-[10px] flex justify-center items-center gap-[10px]">
-                {listSelectMode && (
-                  <Checkbox
-                    disableForm
-                    checked={datePosts.every((post) =>
-                      selectedIds.includes(post.id)
-                    )}
-                    onChange={toggleSelect(datePosts.map((post) => post.id))}
-                  />
-                )}
-                {newDayjs(dateKey).format(isUSCitizen() ? 'dddd, MMMM D, YYYY' : 'dddd, D MMMM YYYY')}
-              </div>
-              <div className="flex flex-col gap-[10px] mb-[20px] px-[10px]">
-                {datePosts.map((post) => (
-                  <CalendarItem
-                    key={post.id}
-                    display="day"
-                    isBeforeNow={false}
-                    date={newDayjs(post.publishDate)}
-                    state={post.state}
-                    statistics={openStatistics(post.id)}
-                    missingRelease={openMissingRelease(post.id)}
-                    openPost={openPost(post)}
-                    editPost={editPost(post, false)}
-                    duplicatePost={editPost(post, true)}
-                    copyDebugJson={user?.isSuperAdmin ? copyDebugJson(post) : undefined}
-                    post={post}
-                    integrations={integrations}
-                    deletePost={deletePost(post)}
-                    showTime={true}
-                    selectable={listSelectMode}
-                    selected={selectedIds.includes(post.id)}
-                    toggleSelect={toggleSelect([post.id])}
-                  />
-                ))}
-              </div>
-            </Fragment>
-          ))}
+          {boxesByDate.map(([dateKey, boxes]) => {
+            const dateIds = boxes.flatMap(boxPostIds);
+            return (
+              <Fragment key={dateKey}>
+                <div className="text-center text-[14px] min-h-[21px] text-textColor font-[500] mt-[10px] flex justify-center items-center gap-[10px]">
+                  {listSelectMode && (
+                    <Checkbox
+                      disableForm
+                      checked={dateIds.every((id) => selectedIds.includes(id))}
+                      onChange={toggleSelect(dateIds)}
+                    />
+                  )}
+                  {newDayjs(dateKey).format(isUSCitizen() ? 'dddd, MMMM D, YYYY' : 'dddd, D MMMM YYYY')}
+                </div>
+                <div className="flex flex-wrap items-start gap-[10px] mb-[20px] p-[10px]">
+                  {boxes.map((box) => {
+                    const [{ post }] = box.channels;
+                    const ids = boxPostIds(box);
+                    return (
+                      <CalendarBoxItem
+                        key={box.key}
+                        box={box}
+                        display="day"
+                        isBeforeNow={false}
+                        date={newDayjs(post.publishDate)}
+                        statistics={openStatistics(post.id)}
+                        missingRelease={openMissingRelease(post.id)}
+                        openPost={openPost(post)}
+                        editPost={editPost(post, false)}
+                        duplicatePost={editPost(post, true)}
+                        copyDebugJson={
+                          user?.isSuperAdmin ? copyDebugJson(post) : undefined
+                        }
+                        deletePost={deletePost(post)}
+                        selectable={listSelectMode}
+                        selected={ids.every((id) => selectedIds.includes(id))}
+                        toggleSelect={toggleSelect(ids)}
+                      />
+                    );
+                  })}
+                </div>
+              </Fragment>
+            );
+          })}
         </div>
       </div>
     </div>
@@ -1454,8 +1457,21 @@ const CalendarBoxItem: FC<
     isBeforeNow: boolean;
     editPost: () => void;
     display: 'day' | 'week' | 'month';
+    selectable?: boolean;
+    selected?: boolean;
+    toggleSelect?: () => void;
   }
-> = ({ box, date, isBeforeNow, editPost, display, ...actions }) => {
+> = ({
+  box,
+  date,
+  isBeforeNow,
+  editPost,
+  display,
+  selectable,
+  selected,
+  toggleSelect,
+  ...actions
+}) => {
   const t = useT();
   const user = useUser();
   const [{ post }] = box.channels;
@@ -1487,10 +1503,14 @@ const CalendarBoxItem: FC<
       ref={dragRef}
       className={clsx(
         'w-full flex flex-col group relative rounded-[10px]',
-        // the day view is one wide column, the picture would fill the screen
+        // the day and list views are wide, the picture would fill the screen
         display === 'day' && 'max-w-[280px]',
-        box.outcome === 'ERROR' && 'ring-2 ring-red-500',
-        box.outcome === 'PUBLISHED' && 'ring-2 ring-green-500'
+        selected
+          ? 'ring-2 ring-btnPrimary'
+          : [
+              box.outcome === 'ERROR' && 'ring-2 ring-red-500',
+              box.outcome === 'PUBLISHED' && 'ring-2 ring-green-500',
+            ]
       )}
       style={{
         opacity,
@@ -1525,9 +1545,17 @@ const CalendarBoxItem: FC<
         )}
       />
       <div
-        onClick={editPost}
+        onClick={selectable ? toggleSelect : editPost}
         className="relative w-full flex flex-col rounded-br-[10px] rounded-bl-[10px] bg-newColColor cursor-pointer"
       >
+        {selectable && (
+          <div
+            className="flex px-[8px] pt-[8px] pb-[1px]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <Checkbox disableForm checked={!!selected} onChange={toggleSelect} />
+          </div>
+        )}
         {media ? (
           <div
             className={clsx(
@@ -1646,183 +1674,7 @@ const BoxChannel: FC<{
     </div>
   );
 };
-const CalendarItem: FC<{
-  date: dayjs.Dayjs;
-  isBeforeNow: boolean;
-  editPost: () => void;
-  duplicatePost: () => void;
-  copyDebugJson?: () => void;
-  deletePost: () => void;
-  statistics: () => void;
-  missingRelease?: () => void;
-  openPost: () => void;
-  integrations: Integrations[];
-  state: State;
-  display: 'day' | 'week' | 'month';
-  showTime?: boolean;
-  selectable?: boolean;
-  selected?: boolean;
-  toggleSelect?: () => void;
-  post: CalendarPost;
-}> = memo((props) => {
-  const t = useT();
-  const {
-    editPost,
-    statistics,
-    duplicatePost,
-    copyDebugJson,
-    post,
-    date,
-    isBeforeNow,
-    state,
-    display,
-    deletePost,
-    showTime,
-    missingRelease,
-    openPost,
-    selectable,
-    selected,
-    toggleSelect,
-  } = props;
-  const user = useUser();
-  const showCreationMethodBadge =
-    user?.impersonate &&
-    post.creationMethod &&
-    post.creationMethod !== 'UNKNOWN';
-  const outcome = calendarOutcomeBadge(state, post.publishDate);
-  const [{ opacity }, dragRef] = useDrag(
-    () => ({
-      type: 'post',
-      item: {
-        id: post.id,
-        interval: !!post.intervalInDays,
-        date,
-      },
-      collect: (monitor) => ({
-        opacity: monitor.isDragging() ? 0 : 1,
-      }),
-    }),
-    []
-  );
-  return (
-    <div
-      // @ts-ignore
-      ref={dragRef}
-      className={clsx(
-        'w-full flex h-full flex-1 flex-col group',
-        'relative',
-        selected
-          ? 'rounded-[10px] ring-2 ring-btnPrimary'
-          : [
-              outcome === 'ERROR' && 'rounded-[10px] ring-2 ring-red-500',
-              outcome === 'PUBLISHED' && 'rounded-[10px] ring-2 ring-green-500',
-            ]
-      )}
-      style={{
-        opacity,
-      }}
-    >
-      {outcome === 'ERROR' && (
-        <div
-          className={clsx(
-            'absolute -top-[6px] -start-[6px] z-20 w-[18px] h-[18px] rounded-full bg-red-500 flex items-center justify-center text-white text-[11px] font-bold cursor-pointer',
-            display === 'month' && 'mobile:hidden'
-          )}
-          data-tooltip-id="tooltip"
-          data-tooltip-class-name="!max-w-[400px] break-words"
-          data-tooltip-content={post.error || 'An error occurred while publishing this post'}
-        >
-          !
-        </div>
-      )}
-      {outcome === 'PUBLISHED' && (
-        <div
-          className={clsx(
-            'absolute -top-[6px] -start-[6px] z-20 w-[18px] h-[18px] rounded-full bg-green-500 flex items-center justify-center text-white text-[11px] font-bold',
-            display === 'month' && 'mobile:hidden'
-          )}
-        >
-          ✓
-        </div>
-      )}
-      {showCreationMethodBadge && (
-        <div className="absolute -bottom-[4px] -right-[4px] z-10">
-          <CreationMethodBadge
-            creationMethod={post.creationMethod}
-            ringColor="var(--new-bgColor)"
-          />
-        </div>
-      )}
-      <CalendarItemBar
-        post={post}
-        statistics={statistics}
-        missingRelease={missingRelease}
-        openPost={openPost}
-        duplicatePost={duplicatePost}
-        copyDebugJson={copyDebugJson}
-        deletePost={deletePost}
-        className={clsx(display === 'month' && 'mobile:hidden')}
-      />
-      <div
-        onClick={selectable ? toggleSelect : editPost}
-        className={clsx(
-          'gap-[5px] w-full flex h-full flex-1 rounded-br-[10px] rounded-bl-[10px] p-[8px] text-[14px] bg-newColColor',
-          'relative',
-          display === 'month' &&
-            'mobile:p-[4px] mobile:rounded-[10px] mobile:justify-center',
-          isBeforeNow && '!grayscale'
-        )}
-      >
-        {selectable && (
-          <div
-            className="flex items-center pe-[5px]"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <Checkbox disableForm checked={!!selected} onChange={toggleSelect} />
-          </div>
-        )}
-        <div className={clsx('relative min-w-[20px]')}>
-          <img
-            className="w-[20px] h-[20px] rounded-[8px]"
-            src={
-              post.integration.picture ||
-              props.integrations.find((item) => item.id === post.integration.id)
-                ?.picture ||
-              '/no-picture.jpg'
-            }
-          />
-          <img
-            className="w-[12px] h-[12px] rounded-[8px] absolute z-10 top-[10px] end-0 border border-fifth"
-            src={`/icons/platforms/${post.integration?.providerIdentifier}.png`}
-          />
-        </div>
-        <div
-          className={clsx(
-            'w-full flex-1 flex flex-col min-h-[40px]',
-            display === 'month' && 'mobile:hidden'
-          )}
-        >
-          <div className="text-start">
-            {state === 'DRAFT' && !(post as { pipelineItemId?: string }).pipelineItemId
-              ? t('draft', 'Draft') + ': '
-              : ''}
-          </div>
-            <div className="w-full relative">
-              <div className="absolute top-0 start-0 w-full text-ellipsis break-words line-clamp-1 text-start">
-                {stripHtmlValidation('none', post.content, false, true, false) ||
-                  t('no_content', 'no content')}
-              </div>
-            </div>
-        </div>
-        {showTime && (
-          <div className="text-textColor/50 text-[12px] whitespace-nowrap flex items-center">
-            {newDayjs(post.publishDate).local().format(isUSCitizen() ? 'hh:mm A' : 'HH:mm')}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-});
+
 const DebugJsonModal: FC<{ post: any }> = ({ post }) => {
   const t = useT();
   const fetch = useFetch();

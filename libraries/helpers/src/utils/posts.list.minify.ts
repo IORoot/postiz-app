@@ -71,7 +71,10 @@ function reverseMap(keyMap: Record<string, string>) {
 
 // The calendar shows one picture per post: the stored thumbnail of the first
 // attachment or, without one, the attachment itself.
-export function calendarThumbnail(image?: string | null) {
+export function calendarThumbnail(image?: string | null): {
+  thumbnail: string | null;
+  isVideo: boolean;
+} {
   let first: { path?: string; thumbnail?: string } | undefined;
   try {
     first = JSON.parse(image || '[]')?.[0];

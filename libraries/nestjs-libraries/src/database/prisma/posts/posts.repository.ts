@@ -332,6 +332,9 @@ export class PostsRepository {
 
   private get postsListSelect() {
     return {
+      batchId: true,
+      image: true,
+      error: true,
       id: true,
       content: true,
       publishDate: true,
@@ -403,7 +406,7 @@ export class PostsRepository {
   // stored as DRAFT with their creation time as publishDate, so they match by id.
   // Upcoming states (scheduled, all) are ordered by projected pipeline date in
   // the service, so this returns every matching row without paging.
-  getUpcomingPostsList(
+  async getUpcomingPostsList(
     orgId: string,
     query: GetPostsListDto,
     queuedPostIds: string[] = []
@@ -422,13 +425,19 @@ export class PostsRepository {
       publishDate: { gte: dayjs.utc().toDate() },
     };
 
-    return this._post.model.post.findMany({
+    const posts = await this._post.model.post.findMany({
       where: this.buildPostsListWhere(orgId, query, {
         OR: [scope, { id: { in: queuedPostIds } }],
       }),
       orderBy: { publishDate: 'asc' },
       select: this.postsListSelect,
     });
+
+    return posts.map(({ image, ...post }) => ({
+      ...post,
+      ...calendarThumbnail(image),
+      error: this.curatedError(post.error),
+    }));
   }
 
   async getPostsList(orgId: string, query: GetPostsListDto) {
@@ -465,16 +474,19 @@ export class PostsRepository {
         where,
         skip,
         take: limit,
-        orderBy: {
-          publishDate: orderDirection,
-        },
+        // the channels of one post share a date, the id keeps the pages apart
+        orderBy: [{ publishDate: orderDirection }, { id: 'asc' }],
         select: this.postsListSelect,
       }),
       this._post.model.post.count({ where }),
     ]);
 
     return {
-      posts,
+      posts: posts.map(({ image, ...post }) => ({
+        ...post,
+        ...calendarThumbnail(image),
+        error: this.curatedError(post.error),
+      })),
       total,
       page,
       limit,

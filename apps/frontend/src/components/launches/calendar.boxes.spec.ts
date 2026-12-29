@@ -95,6 +95,14 @@ describe('groupCalendarPosts', () => {
     expect(new Set(grouped.map((box) => box.key)).size).toBe(2);
   });
 
+  it('shows a post split across two pages as a box on each page', () => {
+    const posts = ['a', 'c', 'd'].map((channel, index) =>
+      post(`${index + 1}`, channel, { batchId: 'b' })
+    );
+    expect(ids(posts.slice(0, 2))).toEqual([['1', '2']]);
+    expect(ids(posts.slice(2))).toEqual([['3']]);
+  });
+
   it('combines recurring posts on each date they repeat', () => {
     const next = '2026-06-23T09:00:00.000Z';
     const recurring = { batchId: 'b', intervalInDays: 7 };

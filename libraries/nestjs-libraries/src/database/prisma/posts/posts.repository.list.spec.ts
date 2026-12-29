@@ -37,17 +37,24 @@ const matchesWhere = (row: Row, where: Row): boolean =>
   });
 
 const createFakePostModel = (rows: Row[]) => ({
-  findMany: async ({ where, orderBy, skip, take }: any) => {
-    const direction = orderBy?.publishDate === 'desc' ? -1 : 1;
+  findMany: async ({ where, orderBy, skip, take, select }: any) => {
+    const order = Object.assign({}, ...[orderBy ?? {}].flat());
+    const direction = order.publishDate === 'desc' ? -1 : 1;
     const from = skip ?? 0;
+    // like Postgres, rows with the same date have no fixed order of their own
+    const tie = order.id || !from ? 1 : -1;
     return rows
       .filter((row) => matchesWhere(row, where))
       .sort(
         (first, second) =>
           direction *
-          (first.publishDate.getTime() - second.publishDate.getTime())
+            (first.publishDate.getTime() - second.publishDate.getTime()) ||
+          tie * first.id.localeCompare(second.id)
       )
-      .slice(from, from + (take ?? rows.length));
+      .slice(from, from + (take ?? rows.length))
+      .map((row) =>
+        Object.fromEntries(Object.keys(select).map((key) => [key, row[key]]))
+      );
   },
   count: async ({ where }: any) =>
     rows.filter((row) => matchesWhere(row, where)).length,
@@ -108,9 +115,9 @@ const rows: Row[] = [
   }),
 ];
 
-const createRepository = () =>
+const createRepository = (stored: Row[] = rows) =>
   new PostsRepository(
-    { model: { post: createFakePostModel(rows) } } as any,
+    { model: { post: createFakePostModel(stored) } } as any,
     {} as any,
     {} as any,
     {} as any,
@@ -203,6 +210,63 @@ describe('PostsRepository.getPostsList', () => {
   it('never returns deleted posts', async () => {
     expect(await idsFor('scheduled')).not.toContain('deleted-queued');
     expect(await idsFor('all')).not.toContain('deleted-queued');
+  });
+
+  it('gives every list the batch, one thumbnail and a readable error, not the attachments', async () => {
+    const media = {
+      batchId: 'batch-1',
+      image: JSON.stringify([
+        { id: 'm', path: '/clip.mp4', thumbnail: '/t.jpg' },
+      ]),
+    };
+    const repository = createRepository([
+      post({ id: 'upcoming', state: 'QUEUE', ...media }),
+      post({ id: 'failed', state: 'ERROR', publishDate: hoursFromNow(-1), ...media }),
+    ]);
+    const query = { page: 0, limit: 100 };
+    const [upcoming] = await repository.getUpcomingPostsList('org-1', {
+      ...query,
+      state: 'scheduled',
+    } as any);
+    const {
+      posts: [failed],
+    } = await repository.getPostsList('org-1', {
+      ...query,
+      state: 'errors',
+    } as any);
+
+    for (const row of [upcoming, failed]) {
+      expect(row).toMatchObject({
+        batchId: 'batch-1',
+        thumbnail: '/t.jpg',
+        isVideo: true,
+      });
+      expect(row).toHaveProperty('error');
+      expect(row).not.toHaveProperty('image');
+    }
+  });
+
+  it('loses no channel when a post is split across two pages', async () => {
+    const repository = createRepository(
+      ['1', '2', '3', '4'].map((id) =>
+        post({ id, state: 'PUBLISHED', publishDate: hoursFromNow(-1) })
+      )
+    );
+    const pages = await Promise.all(
+      [0, 1].map((page) =>
+        repository.getPostsList('org-1', {
+          page,
+          limit: 2,
+          state: 'published',
+        } as any)
+      )
+    );
+
+    expect(
+      pages
+        .flatMap(({ posts }) => posts.map((item: Row) => item.id))
+        .sort()
+    ).toEqual(['1', '2', '3', '4']);
   });
 });
 
