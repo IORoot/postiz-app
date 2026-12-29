@@ -99,6 +99,14 @@ export const CleanupComponent: FC = () => {
             irreversible: true,
           },
           {
+            action: CleanupAction.EMPTY_ITEMS_REMOVE,
+            label: t('cleanup_empty_items_remove', 'Remove empty cards'),
+            description: t(
+              'cleanup_empty_items_remove_description',
+              'Removes the cards that have no posts left, in every pipeline. Cards being created or published right now are kept.'
+            ),
+          },
+          {
             action: CleanupAction.SLOT_EXECUTIONS_DELETE,
             label: t(
               'cleanup_slot_executions_delete',

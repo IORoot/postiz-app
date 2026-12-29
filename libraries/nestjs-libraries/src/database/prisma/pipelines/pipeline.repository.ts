@@ -1381,4 +1381,16 @@ export class PipelineRepository {
       data: { status: 'REMOVED', deletedAt: new Date() },
     });
   }
+
+  async removeEmptyPublishedQueueItemByGroup(orgId: string, group: string) {
+    await this._queueItem.model.pipelineQueueItem.updateMany({
+      where: {
+        status: 'PUBLISHED',
+        deletedAt: null,
+        pipeline: { organizationId: orgId },
+        posts: { some: { group }, none: { deletedAt: null } },
+      },
+      data: { status: 'REMOVED', deletedAt: new Date() },
+    });
+  }
 }

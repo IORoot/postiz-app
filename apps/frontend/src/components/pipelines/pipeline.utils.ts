@@ -19,6 +19,10 @@ export const pipelineQueueItemCanCleanup = (
   status: PipelineQueueItem['status']
 ) => status === 'QUEUED' || status === 'FAILED';
 
+export const pipelineQueueItemCanDelete = (
+  status: PipelineQueueItem['status']
+) => pipelineQueueItemCanCleanup(status) || status === 'PUBLISHED';
+
 const pipelineItemStatusTime = (item: PipelineQueueItem) => {
   const statusDate =
     item.status === 'PUBLISHING'

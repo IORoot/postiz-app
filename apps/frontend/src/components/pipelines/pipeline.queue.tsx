@@ -45,6 +45,7 @@ import {
   parseApiError,
   pipelineExistingData,
   pipelineQueueItemCanCleanup,
+  pipelineQueueItemCanDelete,
   pipelineQueueItemCanSchedule,
   shuffleQueuedOrder,
   sortPipelineItemsByStatusDateDescending,
@@ -161,6 +162,7 @@ const QueueItemMenu: FC<{
   canSchedule: boolean;
   locked: boolean;
   cleanupAllowed: boolean;
+  deleteAllowed: boolean;
   onEdit: () => void;
   onNow: () => void;
   onSchedule: () => void;
@@ -171,6 +173,7 @@ const QueueItemMenu: FC<{
   canSchedule,
   locked,
   cleanupAllowed,
+  deleteAllowed,
   onEdit,
   onNow,
   onSchedule,
@@ -251,7 +254,7 @@ const QueueItemMenu: FC<{
           </button>
           <button
             type="button"
-            disabled={!cleanupAllowed || locked}
+            disabled={!deleteAllowed || locked}
             onClick={run(onDelete)}
             className="px-[10px] py-[8px] text-[13px] rounded-[6px] text-start hover:bg-newBgColor disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none"
           >
@@ -305,6 +308,7 @@ const QueueItem: FC<{
   const queued = item.status === 'QUEUED';
   const canSchedule = pipelineQueueItemCanSchedule(item.status);
   const cleanupAllowed = pipelineQueueItemCanCleanup(item.status);
+  const deleteAllowed = pipelineQueueItemCanDelete(item.status);
   const queueError = item.error ? formatPipelineQueueError(item.error) : null;
   const [{ isDragging }, drag] = useDrag(
     () => ({
@@ -406,6 +410,7 @@ const QueueItem: FC<{
               canSchedule={canSchedule}
               locked={locked}
               cleanupAllowed={cleanupAllowed}
+              deleteAllowed={deleteAllowed}
               onEdit={() => onEdit(item)}
               onNow={() => onAction(item, 'publish-now')}
               onSchedule={() => onSchedule(item)}
@@ -682,7 +687,11 @@ export const PipelineQueue: FC<{
             ? 'This post was already published. Publishing now will post it again to the connected channels and remove it from the Pipeline history.'
             : 'This will detach the item and publish its channel posts immediately.'
           : type === 'delete'
-          ? 'This will delete this content from the Pipeline and soft-delete its channel posts.'
+          ? item.status === 'PUBLISHED'
+            ? 'This will remove the card from the Pipeline. The post stays on the calendar.'
+            : !item.posts.length
+            ? 'This will remove the empty card from the Pipeline.'
+            : 'This will delete this content from the Pipeline and soft-delete its channel posts.'
           : 'This will remove the item from the Pipeline but keep its channel posts as drafts.';
       const approved = await decision.open({
         title: `${actionText} this Pipeline item?`,
