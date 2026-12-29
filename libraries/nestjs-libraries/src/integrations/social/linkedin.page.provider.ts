@@ -6,12 +6,17 @@ import {
   SocialProvider,
 } from '@gitroom/nestjs-libraries/integrations/social/social.integrations.interface';
 import { makeSecureId } from '@gitroom/nestjs-libraries/services/make.secure.id';
-import { LinkedinProvider } from '@gitroom/nestjs-libraries/integrations/social/linkedin.provider';
+import {
+  LINKEDIN_API_VERSION,
+  LinkedinProvider,
+} from '@gitroom/nestjs-libraries/integrations/social/linkedin.provider';
 import dayjs from 'dayjs';
 import { Integration } from '@prisma/client';
 import { Plug } from '@gitroom/helpers/decorators/plug.decorator';
 import { timer } from '@gitroom/helpers/utils/timer';
 import { Rules } from '@gitroom/nestjs-libraries/chat/rules.description.decorator';
+import { DashboardFunction } from '@gitroom/nestjs-libraries/integrations/dashboard.function.decorator';
+import { BadBody } from '@gitroom/nestjs-libraries/integrations/social.abstract';
 
 @Rules(
   'LinkedIn can have maximum one attachment when selecting video, when choosing a carousel on LinkedIn minimum amount of attachment must be two, and only pictures, if uploading a video, LinkedIn can have only one attachment'
@@ -135,6 +140,7 @@ export class LinkedinPageProvider
     };
   }
 
+  @DashboardFunction()
   async companies(accessToken: string) {
     const { elements, ...all } = await (
       await fetch(
@@ -143,7 +149,7 @@ export class LinkedinPageProvider
           headers: {
             Authorization: `Bearer ${accessToken}`,
             'X-Restli-Protocol-Version': '2.0.0',
-            'LinkedIn-Version': '202601',
+            'LinkedIn-Version': LINKEDIN_API_VERSION,
           },
         }
       )
@@ -272,12 +278,26 @@ export class LinkedinPageProvider
     };
   }
 
+  // A channel that never finished the page step still carries the member id
+  // (or its placeholder) from authenticate(), not an organization id.
+  private checkPageId(id: string, integration: Integration) {
+    if (integration?.inBetweenSteps || id.startsWith(`${this.identifier}_`)) {
+      throw new BadBody(
+        this.identifier,
+        '{}',
+        JSON.stringify({ id }),
+        'This channel is not linked to a LinkedIn page. Please finish connecting it and select a page.'
+      );
+    }
+  }
+
   override async post(
     id: string,
     accessToken: string,
     postDetails: PostDetails[],
     integration: Integration
   ): Promise<PostResponse[]> {
+    this.checkPageId(id, integration);
     return super.post(id, accessToken, postDetails, integration, 'company');
   }
 
@@ -289,6 +309,7 @@ export class LinkedinPageProvider
     postDetails: PostDetails[],
     integration: Integration
   ): Promise<PostResponse[]> {
+    this.checkPageId(id, integration);
     return super.postPending(
       id,
       accessToken,
@@ -333,7 +354,7 @@ export class LinkedinPageProvider
         {
           headers: {
             Authorization: `Bearer ${accessToken}`,
-            'Linkedin-Version': '202601',
+            'Linkedin-Version': LINKEDIN_API_VERSION,
             'X-Restli-Protocol-Version': '2.0.0',
           },
         }
@@ -348,7 +369,7 @@ export class LinkedinPageProvider
         {
           headers: {
             Authorization: `Bearer ${accessToken}`,
-            'Linkedin-Version': '202601',
+            'Linkedin-Version': LINKEDIN_API_VERSION,
             'X-Restli-Protocol-Version': '2.0.0',
           },
         }
@@ -363,7 +384,7 @@ export class LinkedinPageProvider
         {
           headers: {
             Authorization: `Bearer ${accessToken}`,
-            'Linkedin-Version': '202601',
+            'Linkedin-Version': LINKEDIN_API_VERSION,
             'X-Restli-Protocol-Version': '2.0.0',
           },
         }
@@ -453,14 +474,16 @@ export class LinkedinPageProvider
     // so no timeIntervals is sent and elements come back without a timeRange.
     const shareStatsUrl = `https://api.linkedin.com/v2/organizationalEntityShareStatistics?q=organizationalEntity&organizationalEntity=${encodeURIComponent(
       `urn:li:organization:${integrationId}`
-    )}&shares=List(${encodeURIComponent(postId)})`;
+    )}&${
+      postId.startsWith('urn:li:ugcPost:') ? 'ugcPosts' : 'shares'
+    }=List(${encodeURIComponent(postId)})`;
 
     const { elements: shareElements }: { elements: PostShareStatElement[] } =
       await (
         await fetch(shareStatsUrl, {
           headers: {
             Authorization: `Bearer ${accessToken}`,
-            'LinkedIn-Version': '202601',
+            'LinkedIn-Version': LINKEDIN_API_VERSION,
             'X-Restli-Protocol-Version': '2.0.0',
           },
         })
@@ -476,7 +499,7 @@ export class LinkedinPageProvider
         await fetch(socialActionsUrl, {
           headers: {
             Authorization: `Bearer ${accessToken}`,
-            'LinkedIn-Version': '202601',
+            'LinkedIn-Version': LINKEDIN_API_VERSION,
             'X-Restli-Protocol-Version': '2.0.0',
           },
         })
@@ -599,7 +622,7 @@ export class LinkedinPageProvider
           headers: {
             'X-Restli-Protocol-Version': '2.0.0',
             'Content-Type': 'application/json',
-            'LinkedIn-Version': '202601',
+            'LinkedIn-Version': LINKEDIN_API_VERSION,
             Authorization: `Bearer ${integration.token}`,
           },
         }
@@ -628,7 +651,7 @@ export class LinkedinPageProvider
         headers: {
           'X-Restli-Protocol-Version': '2.0.0',
           'Content-Type': 'application/json',
-          'LinkedIn-Version': '202601',
+          'LinkedIn-Version': LINKEDIN_API_VERSION,
           Authorization: `Bearer ${integration.token}`,
         },
       });
@@ -677,7 +700,7 @@ export class LinkedinPageProvider
           headers: {
             'X-Restli-Protocol-Version': '2.0.0',
             'Content-Type': 'application/json',
-            'LinkedIn-Version': '202601',
+            'LinkedIn-Version': LINKEDIN_API_VERSION,
             Authorization: `Bearer ${integration.token}`,
           },
         }

@@ -48,6 +48,30 @@ describe('CleanupService', () => {
     ).resolves.toEqual({ posts: 659 });
   });
 
+  it('previews and removes the same empty cards with the same cutoff', async () => {
+    jest.spyOn(Date, 'now').mockReturnValue(
+      new Date('2026-12-29T12:00:00Z').getTime()
+    );
+    const cutoff = new Date('2026-12-29T11:30:00Z');
+    const countEmptyItems = jest.fn().mockResolvedValue(3);
+    const removeEmptyItems = jest.fn().mockResolvedValue({ queueItems: 3 });
+    const { service, terminate } = makeService({
+      countEmptyItems,
+      removeEmptyItems,
+    });
+
+    await expect(
+      service.preview(ORG, CleanupAction.EMPTY_ITEMS_REMOVE)
+    ).resolves.toEqual({ queueItems: 3 });
+    expect(removeEmptyItems).not.toHaveBeenCalled();
+    await expect(
+      service.run(ORG, CleanupAction.EMPTY_ITEMS_REMOVE)
+    ).resolves.toEqual({ queueItems: 3 });
+    expect(countEmptyItems).toHaveBeenCalledWith(ORG, cutoff);
+    expect(removeEmptyItems).toHaveBeenCalledWith(ORG, cutoff);
+    expect(terminate).not.toHaveBeenCalled();
+  });
+
   it('hides the posts first, then stops their workflows', async () => {
     const order: string[] = [];
     const { service, terminate } = makeService({

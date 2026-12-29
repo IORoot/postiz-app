@@ -1313,7 +1313,7 @@ export const MediaBox: FC<{
                     )}
                     <div
                       className={clsx(
-                        'absolute bottom-[10px] start-[10px] end-[10px] z-[100] truncate text-end mobile:text-[12px]',
+                        'absolute bottom-[10px] start-[10px] end-[10px] z-[100] truncate text-end mobile:text-[12px] rounded-[4px] px-[6px] bg-black/60 text-white',
                         !standalone && 'mobile:hidden'
                       )}
                     >
@@ -1591,6 +1591,7 @@ export const MultiMediaComponent: FC<{
                         onClick={async () => {
                           modals.openModal({
                             title: t('media_settings', 'Media Settings'),
+                            size: '720px',
                             children: (close) => (
                               <MediaComponentInner
                                 media={media as any}

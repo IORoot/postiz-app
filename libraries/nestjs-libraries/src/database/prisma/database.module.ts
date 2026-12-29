@@ -18,6 +18,7 @@ import { CleanupRepository } from '@gitroom/nestjs-libraries/database/prisma/cle
 import { CleanupService } from '@gitroom/nestjs-libraries/database/prisma/cleanup/cleanup.service';
 import { NotificationsRepository } from '@gitroom/nestjs-libraries/database/prisma/notifications/notifications.repository';
 import { EmailService } from '@gitroom/nestjs-libraries/services/email.service';
+import { EncryptionService } from '@gitroom/nestjs-libraries/services/encryption.service';
 import { StripeService } from '@gitroom/nestjs-libraries/services/stripe.service';
 import { PaymentService } from '@gitroom/nestjs-libraries/services/payment/payment.service';
 import { PaymentProviderManager } from '@gitroom/nestjs-libraries/services/payment/payment.provider.manager';
@@ -106,6 +107,7 @@ import { PipelineManager } from '@gitroom/nestjs-libraries/database/prisma/pipel
     ClippingRepository,
     FalService,
     EmailService,
+    EncryptionService,
     TrackService,
     ShortLinkService,
     SetsService,

@@ -95,8 +95,7 @@ export const alreadyWentOut = (post: CalendarPost, now: Date = new Date()) =>
       dayjs.utc(post.actualDate || post.publishDate).isBefore(now)));
 
 // The requests that move the channels of a box. `answer` is only for the
-// channels in `asked`. The others never send republish, so the server refuses
-// them when they were published after the calendar loaded.
+// channels in `asked`.
 export const moveRequests = (
   posts: CalendarPost[],
   date: string,
@@ -113,20 +112,11 @@ export const moveRequests = (
         body: { date },
       })
     ),
-    ...scheduled.map((post) => {
-      const action = asked.includes(post) ? answer : 'schedule';
-      return {
-        posts: [post],
-        url: `/posts/${post.id}/date`,
-        method: 'PUT',
-        body: {
-          date,
-          action,
-          ...(asked.includes(post) && action === 'schedule'
-            ? { republish: true }
-            : {}),
-        },
-      };
-    }),
+    ...scheduled.map((post) => ({
+      posts: [post],
+      url: `/posts/${post.id}/date`,
+      method: 'PUT',
+      body: { date, action: asked.includes(post) ? answer : 'schedule' },
+    })),
   ];
 };

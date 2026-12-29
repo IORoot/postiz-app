@@ -25,12 +25,13 @@ import { ApiTags } from '@nestjs/swagger';
 import { UsersService } from '@gitroom/nestjs-libraries/database/prisma/users/users.service';
 import { UserDetailDto } from '@gitroom/nestjs-libraries/dtos/users/user.details.dto';
 import { EmailNotificationsDto } from '@gitroom/nestjs-libraries/dtos/users/email-notifications.dto';
+import { TimezoneDto } from '@gitroom/nestjs-libraries/dtos/users/timezone.dto';
 import { HttpForbiddenException } from '@gitroom/nestjs-libraries/services/exception.filter';
 import { RealIP } from 'nestjs-real-ip';
 import { UserAgent } from '@gitroom/nestjs-libraries/user/user.agent';
 import { TrackEnum } from '@gitroom/nestjs-libraries/user/track.enum';
 import { TrackService } from '@gitroom/nestjs-libraries/track/track.service';
-import { makeId } from '@gitroom/nestjs-libraries/services/make.is';
+import { applyTrackCookies } from '@gitroom/nestjs-libraries/track/track.cookies';
 import {
   AuthorizationActions,
   Sections,
@@ -57,11 +58,16 @@ export class UsersController {
       throw new HttpException('Chatbase SSO is not configured', 400);
     }
 
+    // @ts-ignore
+    const role = organization?.users?.[0]?.role;
+    const canSeeBilling =
+      !!user.isSuperAdmin || role === 'ADMIN' || role === 'SUPERADMIN';
+
     const token = sign(
       {
         user_id: organization.id,
         email: user.email,
-        ...(organization.paymentId
+        ...(canSeeBilling && organization.paymentId
           ? {
               stripe_accounts: [
                 {
@@ -77,23 +83,6 @@ export class UsersController {
     );
 
     return { token };
-  }
-
-  @Get('/agent-media-sso')
-  async getAgentMediaSsoUrl(
-    @GetUserFromRequest() user: User,
-    @GetOrgFromRequest() organization: Organization
-  ) {
-    if (!process.env.AGENT_MEDIA_SSO_KEY) {
-      throw new HttpException('Agent Media SSO is not configured', 400);
-    }
-
-    const token = sign(
-      { id: organization.id, displayName: organization.name },
-      process.env.AGENT_MEDIA_SSO_KEY
-    );
-
-    return { url: `https://app.agent-media.ai/sso/${token}` };
   }
 
   @Get('/self')
@@ -130,13 +119,14 @@ export class UsersController {
         : organization?.isTrailing,
       allowTrial: organization?.allowTrial,
       streakSince: organization?.streakSince || null,
-      publicApi:
+      publicApi: (await this._orgService.canSeeApiKey(
+        organization.id,
+        !!user.isSuperAdmin,
         // @ts-ignore
-        organization?.users[0]?.role === 'SUPERADMIN' ||
-        // @ts-ignore
-        organization?.users[0]?.role === 'ADMIN'
-          ? organization?.apiKey
-          : '',
+        organization?.users[0]?.role
+      ))
+        ? organization?.apiKey
+        : '',
     };
   }
 
@@ -221,7 +211,8 @@ export class UsersController {
 
   private getRequestUserId(req: Request): string | null {
     try {
-      const auth = (req.headers.auth as string) || req.cookies?.auth;
+      // the same token the auth middleware signed the request in with
+      const auth = req.cookies?.auth || (req.headers.auth as string);
       const payload = AuthChecker.verifyJWT(auth) as { id?: string } | null;
       return payload?.id || null;
     } catch {
@@ -248,6 +239,14 @@ export class UsersController {
     @Body() body: EmailNotificationsDto
   ) {
     return this._userService.updateEmailNotifications(user.id, body);
+  }
+
+  @Post('/timezone')
+  async updateTimezone(
+    @GetUserFromRequest() user: User,
+    @Body() body: TimezoneDto
+  ) {
+    return this._userService.updateTimezone(user.id, body);
   }
 
   @Post('/api-key/rotate')
@@ -330,6 +329,11 @@ export class UsersController {
     }
 
     response.status(200).send();
+  }
+
+  @Get('/delete-account-info')
+  getDeleteAccountInfo(@GetUserFromRequest() user: User) {
+    return this._userService.getDeleteAccountInfo(user.id);
   }
 
   @Post('/delete-account')
@@ -424,30 +428,19 @@ export class UsersController {
     @Body()
     body: { tt: TrackEnum; fbclid: string; additional: Record<string, any> }
   ) {
-    const uniqueId = req?.cookies?.track || makeId(10);
-    const fbclid = req?.cookies?.fbclid || body.fbclid;
-    await this._trackService.track(
-      uniqueId,
-      ip,
-      userAgent,
-      body.tt,
-      body.additional,
-      fbclid,
-      user
-    );
-    if (!req.cookies.track) {
-      res.cookie('track', uniqueId, {
-        domain: getCookieUrlFromDomain(process.env.FRONTEND_URL!),
-        ...(!process.env.NOT_SECURED
-          ? {
-              secure: true,
-              httpOnly: true,
-              sameSite: 'none',
-            }
-          : {}),
-        expires: new Date(Date.now() + 1000 * 60 * 60 * 24 * 365),
-      });
-    }
+    const { uniqueId, fbc, fbp } = applyTrackCookies(req, res, body.fbclid);
+    this._trackService
+      .track(
+        uniqueId,
+        ip,
+        userAgent,
+        body.tt,
+        body.additional,
+        fbc,
+        user,
+        fbp
+      )
+      .catch((err) => {});
 
     res.status(200).json({
       track: uniqueId,

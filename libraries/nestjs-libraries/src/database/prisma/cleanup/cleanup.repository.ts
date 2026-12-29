@@ -170,7 +170,8 @@ export class CleanupRepository {
   }
 
   // Hides the live posts the way the calendar does, and takes their queue
-  // items out of the pipeline so a slot can't claim a deleted post
+  // items out of the pipeline so a slot can't claim a deleted post and no
+  // published card is left empty
   softDeletePosts(org: string): Promise<CleanupResult> {
     return this.transaction(async (tx) => {
       const now = new Date();
@@ -181,7 +182,7 @@ export class CleanupRepository {
       const items = await tx.pipelineQueueItem.updateMany({
         where: {
           ...this.queueItemWhere(org, false),
-          status: { in: ['QUEUED', 'FAILED'] },
+          status: { in: ['QUEUED', 'FAILED', 'PUBLISHED'] },
           deletedAt: null,
         },
         data: { status: 'REMOVED', deletedAt: now },
@@ -337,6 +338,40 @@ export class CleanupRepository {
         ),
       };
     });
+  }
+
+  // ---- empty pipeline items ----
+
+  // Items with no live posts. One still being created, or claimed after the
+  // cutoff, may be about to get its posts or publish them, so it is left alone
+  private emptyItemWhere(
+    org: string,
+    cutoff: Date
+  ): Prisma.PipelineQueueItemWhereInput {
+    return {
+      // a deleted pipeline shows no cards, so its items would inflate the count
+      pipeline: { organizationId: org, deletedAt: null },
+      deletedAt: null,
+      posts: { none: { deletedAt: null } },
+      OR: [
+        { status: { in: ['QUEUED', 'PUBLISHED', 'FAILED'] } },
+        this.stuckItemWhere(org, cutoff),
+      ],
+    };
+  }
+
+  countEmptyItems(org: string, cutoff: Date) {
+    return this.db.pipelineQueueItem.count({
+      where: this.emptyItemWhere(org, cutoff),
+    });
+  }
+
+  async removeEmptyItems(org: string, cutoff: Date): Promise<CleanupResult> {
+    const items = await this.db.pipelineQueueItem.updateMany({
+      where: this.emptyItemWhere(org, cutoff),
+      data: { status: 'REMOVED', deletedAt: new Date() },
+    });
+    return { queueItems: items.count };
   }
 
   // ---- stuck pipeline items ----

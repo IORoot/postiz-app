@@ -8,6 +8,7 @@ import { Provider, Role } from '@prisma/client';
 import { AuthService } from '@gitroom/helpers/auth/auth.service';
 import { UserDetailDto } from '@gitroom/nestjs-libraries/dtos/users/user.details.dto';
 import { EmailNotificationsDto } from '@gitroom/nestjs-libraries/dtos/users/email-notifications.dto';
+import { TimezoneDto } from '@gitroom/nestjs-libraries/dtos/users/timezone.dto';
 import { makeId } from '@gitroom/nestjs-libraries/services/make.is';
 
 @Injectable()
@@ -111,8 +112,11 @@ export class UsersRepository {
     });
   }
 
-  getUserByEmail(email: string) {
-    return this._user.model.user.findFirst({
+  async getUserByEmail(email: string) {
+    // Postgres compares an insensitive equals with ILIKE, where "%" and "_"
+    // (valid in an email) match any characters: only the address itself
+    // counts
+    const users = await this._user.model.user.findMany({
       where: {
         email: {
           equals: email,
@@ -129,7 +133,13 @@ export class UsersRepository {
           },
         },
       },
+      take: 50,
     });
+
+    return (
+      users.find((user) => user.email.toLowerCase() === email.toLowerCase()) ||
+      null
+    );
   }
 
   getUserWithActiveSubscriptionByEmail(email: string, excludeUserId: string) {
@@ -158,6 +168,11 @@ export class UsersRepository {
       },
       data: {
         activated: true,
+        // the activation link is a sign-in token too: it stops there
+        sessionsValidAfter: new Date(),
+      },
+      select: {
+        id: true,
       },
     });
   }
@@ -217,6 +232,11 @@ export class UsersRepository {
       },
       data: {
         password: AuthService.hashPassword(password),
+        // a new password signs out every session (and reset link) before it
+        sessionsValidAfter: new Date(),
+      },
+      select: {
+        id: true,
       },
     });
   }
@@ -296,6 +316,20 @@ export class UsersRepository {
         sendSuccessEmails: body.sendSuccessEmails,
         sendFailureEmails: body.sendFailureEmails,
         sendStreakEmails: body.sendStreakEmails,
+      },
+    });
+  }
+
+  async updateTimezone(userId: string, body: TimezoneDto) {
+    await this._user.model.user.update({
+      where: {
+        id: userId,
+      },
+      data: {
+        timezoneName: body.timezoneName || null,
+      },
+      select: {
+        id: true,
       },
     });
   }

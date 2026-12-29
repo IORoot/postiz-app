@@ -539,8 +539,12 @@ export class PipelineService {
   }
 
   async deleteItem(orgId: string, itemId: string) {
-    const item = await this._pipelineRepository.deleteItem(orgId, itemId);
-    if (!item) throw new NotFoundException('Queued Pipeline item not found');
+    // a published card is detached first, so purging removed queue items can't
+    // take its posts off the calendar
+    const item =
+      (await this._pipelineRepository.deleteItem(orgId, itemId)) ||
+      (await this._pipelineRepository.detachPublishedQueueItem(orgId, itemId));
+    if (!item) throw new NotFoundException('Pipeline item not found');
     return item;
   }
 

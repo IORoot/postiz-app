@@ -31,6 +31,8 @@ export interface IUploadProvider {
   // Every stored file, used by the Clean up orphan scan; providers that can't
   // enumerate their storage leave it out
   listFiles?(): Promise<StoredFile[]>;
+  // Whether a public URL points at a file of this storage
+  isStoredUrl(url: string): boolean;
   // Presigned URLs handed to the media processor, which has no storage
   // credentials; only cloud storage can mint them
   signDownloadUrl?(fileName: string): Promise<string>;
