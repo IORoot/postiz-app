@@ -689,6 +689,8 @@ export const PipelineQueue: FC<{
           : type === 'delete'
           ? item.status === 'PUBLISHED'
             ? 'This will remove the card from the Pipeline. The post stays on the calendar.'
+            : !item.posts.length
+            ? 'This will remove the empty card from the Pipeline.'
             : 'This will delete this content from the Pipeline and soft-delete its channel posts.'
           : 'This will remove the item from the Pipeline but keep its channel posts as drafts.';
       const approved = await decision.open({

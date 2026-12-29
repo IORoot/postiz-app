@@ -349,12 +349,13 @@ export class CleanupRepository {
     cutoff: Date
   ): Prisma.PipelineQueueItemWhereInput {
     return {
-      ...this.queueItemWhere(org, false),
+      // a deleted pipeline shows no cards, so its items would inflate the count
+      pipeline: { organizationId: org, deletedAt: null },
       deletedAt: null,
       posts: { none: { deletedAt: null } },
       OR: [
         { status: { in: ['QUEUED', 'PUBLISHED', 'FAILED'] } },
-        { status: 'PUBLISHING', claimedAt: { lt: cutoff } },
+        this.stuckItemWhere(org, cutoff),
       ],
     };
   }
