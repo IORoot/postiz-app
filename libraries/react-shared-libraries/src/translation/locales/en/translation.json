@@ -1039,5 +1039,11 @@
   "system_status_ok": "OK",
   "system_status_problem": "Problem",
   "system_status_unknown": "Unknown",
-  "system_status_last_seen": "Last seen"
+  "system_status_last_seen": "Last seen",
+  "system_status_posts": "Posts",
+  "system_status_posts_last": "Last published",
+  "system_status_posts_next": "Next due",
+  "system_status_posts_overdue": "Overdue posts",
+  "system_status_posts_failed": "Recently failed posts",
+  "system_status_error_log": "Open the error log"
 }

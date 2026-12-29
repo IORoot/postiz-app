@@ -23,6 +23,32 @@ dayjs.extend(weekOfYear);
 dayjs.extend(isSameOrAfter);
 dayjs.extend(utc);
 
+// Post.error persists the raw serialized workflow failure; only curated
+// provider messages are surfaced to the calendar and the public API —
+// bad_body failures whose message came from a provider handleErrors
+// mapping or a hand-written provider throw (unmapped API responses carry
+// the 'Unknown Error' placeholder instead). Internal debug strings (e.g.
+// 'Refresh channel needed') and unmapped failures come out as null.
+export const curatedPostError = (error?: string | null): string | null => {
+  if (!error) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(error);
+    const [type, message] = parsed?.cause?.failure?.message
+      ? [parsed?.cause?.type, parsed?.cause?.failure?.message]
+      : [
+          parsed?.failure?.cause?.applicationFailureInfo?.type,
+          parsed?.failure?.cause?.message,
+        ];
+    return type === 'bad_body' && message && message !== 'Unknown Error'
+      ? message
+      : null;
+  } catch (err) {
+    return null;
+  }
+};
+
 @Injectable()
 export class PostsRepository {
   constructor(
@@ -139,32 +165,6 @@ export class PostsRepository {
     });
   }
 
-  // Post.error persists the raw serialized workflow failure; only curated
-  // provider messages are surfaced to the calendar and the public API —
-  // bad_body failures whose message came from a provider handleErrors
-  // mapping or a hand-written provider throw (unmapped API responses carry
-  // the 'Unknown Error' placeholder instead). Internal debug strings (e.g.
-  // 'Refresh channel needed') and unmapped failures come out as null.
-  private curatedError(error?: string | null): string | null {
-    if (!error) {
-      return null;
-    }
-    try {
-      const parsed = JSON.parse(error);
-      const [type, message] = parsed?.cause?.failure?.message
-        ? [parsed?.cause?.type, parsed?.cause?.failure?.message]
-        : [
-            parsed?.failure?.cause?.applicationFailureInfo?.type,
-            parsed?.failure?.cause?.message,
-          ];
-      return type === 'bad_body' && message && message !== 'Unknown Error'
-        ? message
-        : null;
-    } catch (err) {
-      return null;
-    }
-  }
-
   async getPosts(
     orgId: string,
     query: GetPostsDto,
@@ -256,7 +256,7 @@ export class PostsRepository {
     });
 
     return list
-      .map((post) => ({ ...post, error: this.curatedError(post.error) }))
+      .map((post) => ({ ...post, error: curatedPostError(post.error) }))
       .reduce((all, post) => {
       if (!post.intervalInDays) {
         return [...all, post];
